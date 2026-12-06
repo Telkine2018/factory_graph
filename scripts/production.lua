@@ -132,7 +132,7 @@ function production.compute_machine(g, grecipe, config)
         end
 
         local frecipe = g.player.force.recipes[recipe_name]
-        local research_productivity = frecipe.productivity_bonus or 0
+        local research_productivity = (frecipe and frecipe.productivity_bonus) or 0
 
         local speed = 0
         ---@cast speed -nil
