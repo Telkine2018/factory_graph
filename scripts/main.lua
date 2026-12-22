@@ -802,6 +802,79 @@ tools.on_event(defines.events.on_research_reversed,
     end
 )
 
+---@param entity LuaEntity
+---@return string[]
+local function get_entity_modules(entity)
+    local modules = {}
+    local module_inv = entity.get_module_inventory()
+    if module_inv and module_inv.valid then
+        for i = 1, #module_inv do
+            local stack = module_inv[i]
+            if stack and stack.valid_for_read then
+                local module_id = tools.signal_to_id {
+                    name = stack.name,
+                    quality = stack.quality and stack.quality.name
+                }
+                if module_id then
+                    table.insert(modules, module_id)
+                end
+            end
+        end
+    end
+    return modules
+end
+
+---@param entity LuaEntity
+---@return ProductionConfig?
+local function build_production_config(entity)
+    local machine_name = tools.signal_to_id {
+        name = entity.name,
+        quality = entity.quality and entity.quality.name
+    }
+    if not machine_name then
+        return nil
+    end
+
+    ---@type ProductionConfig
+    local config = {
+        machine_name = machine_name,
+        machine_modules = get_entity_modules(entity),
+        beacon_count = 0
+    }
+
+    local effect_receiver = entity.prototype.effect_receiver
+    if effect_receiver and effect_receiver.uses_beacon_effects ~= false then
+        local beacons = entity.get_beacons()
+        if beacons and #beacons > 0 then
+            local beacon_count = 0
+            local beacon_name
+            local beacon_modules
+            for _, beacon in pairs(beacons) do
+                if beacon.valid then
+                    local b_modules = get_entity_modules(beacon)
+                    if #b_modules > 0 then
+                        beacon_count = beacon_count + 1
+                        if not beacon_name then
+                            beacon_name = tools.signal_to_id {
+                                name = beacon.name,
+                                quality = beacon.quality and beacon.quality.name
+                            }
+                            beacon_modules = b_modules
+                        end
+                    end
+                end
+            end
+            if beacon_name then
+                config.beacon_name = beacon_name
+                config.beacon_modules = beacon_modules
+                config.beacon_count = beacon_count
+            end
+        end
+    end
+
+    return config
+end
+
 ---@param e EventData.on_player_selected_area
 local function import_entities(e, clear)
     local player = game.players[e.player_index]
@@ -829,13 +902,17 @@ local function import_entities(e, clear)
     end
     for _, entity in pairs(e.entities) do
         ---@cast entity LuaEntity
-        if entity.type == "assembling-machine" or entity.type == "furnace" then
+        if entity.valid and (entity.type == "assembling-machine" or entity.type == "furnace") then
             local recipe = entity.get_recipe()
             if not recipe and entity.type == "furnace" then
                 recipe = entity.previous_recipe and entity.previous_recipe.name
             end
             if recipe then
-                g.selection[recipe.name] = g.recipes[recipe.name]
+                local grecipe = g.recipes[recipe.name]
+                if grecipe and not g.selection[recipe.name] then
+                    g.selection[recipe.name] = grecipe
+                    grecipe.production_config = build_production_config(entity)
+                end
             end
         end
     end

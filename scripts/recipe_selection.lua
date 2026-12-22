@@ -226,6 +226,84 @@ end
 ---@field action integer
 ---@field if_opened boolean?
 
+---@param names string[]
+---@return table[]
+local function name_or_empty_filter(names)
+    return { { filter = "name", name = names } }
+end
+
+---@param g Graph
+---@param flow LuaGuiElement
+local function update_choose_filters(g, flow)
+    local choose_recipe = flow.choose_recipe
+    local choose_item = flow.choose_item
+    local choose_fluid = flow.choose_fluid
+
+    if not g.show_only_researched then
+        if choose_recipe then
+            choose_recipe.elem_filters = (not g.show_hidden) and { { filter = "hidden", invert = true, mode = "and" } } or nil
+        end
+        if choose_item then
+            choose_item.elem_filters = nil
+        end
+        if choose_fluid then
+            choose_fluid.elem_filters = nil
+        end
+        return
+    end
+
+    local item_names = {}
+    local fluid_names = {}
+    local item_set = {}
+    local fluid_set = {}
+
+    ---@param products GProduct[]?
+    local function collect_products(products)
+        if not products then return end
+        for _, gproduct in pairs(products) do
+            local ptype, pname = string.match(gproduct.name, tools.signal_pattern)
+            if pname == 'hyarion-geode-mining-drill' then
+                log("Test")
+            end
+            if ptype == "item" and not item_set[pname] then
+                local proto = prototypes.item[pname]
+                if proto and (g.show_hidden or not proto.hidden) then
+                    item_set[pname] = true
+                    table.insert(item_names, pname)
+                end
+            elseif ptype == "fluid" and not fluid_set[pname] then
+                local proto = prototypes.fluid[pname]
+                if proto and (g.show_hidden or not proto.hidden) then
+                    fluid_set[pname] = true
+                    table.insert(fluid_names, pname)
+                end
+            end
+        end
+    end
+
+    for name, grecipe in pairs(g.recipes) do
+        if grecipe.enabled and not grecipe.is_product and not grecipe.derived_from then
+            if g.show_hidden or not grecipe.hidden then
+                if prototypes.recipe[name] then
+                    collect_products(grecipe.ingredients)
+                    collect_products(grecipe.products)
+                end
+            end
+        end
+    end
+
+    if choose_item then
+        choose_item.elem_filters = name_or_empty_filter(item_names)
+    end
+    if choose_fluid then
+        choose_fluid.elem_filters = name_or_empty_filter(fluid_names)
+    end
+    if choose_recipe then
+        choose_recipe.elem_filters = nil
+        choose_recipe.elem_filters = { { filter = "hidden", invert = true } }
+    end
+end
+
 ---@param g Graph
 ---@param options RecipeSelectionOptions
 function recipe_selection.open(g, options)
@@ -291,15 +369,6 @@ function recipe_selection.open(g, options)
     local label                                = flow1.add { type = "label", caption = { np("choose_recipe") } }
     label.style.top_padding                    = 7
     local b                                    = flow1.add { type = "choose-elem-button", elem_type = "recipe", name = "choose_recipe" }
-    local filters                              = {}
-    if g.show_only_researched then
-        -- table.insert(filters, { filter = 'enabled', mode = 'and' })
-    end
-    if not g.show_hidden then
-        table.insert(filters, { filter = 'hidden', invert = true, mode = 'and' })
-    end
-    if #filters > 0 then b.elem_filters = filters end
-
     tools.set_name_handler(b, np("choose_recipe"))
 
     local signal
@@ -325,6 +394,8 @@ function recipe_selection.open(g, options)
     if signal and signal.type == "fluid" then
         b.elem_value = signal.name
     end
+
+    update_choose_filters(g, flow1)
 
     local only_researched = flow1.add {
         type = "checkbox",
@@ -1340,6 +1411,7 @@ tools.on_named_event(np("only_researched"), defines.events.on_gui_checked_state_
         if not g then return end
 
         g.show_only_researched = e.element.state
+        update_choose_filters(g, e.element.parent)
         recipe_selection.refresh(player)
     end)
 
