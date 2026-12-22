@@ -52,6 +52,20 @@ local function add_module_button(container, module_name)
     return b
 end
 
+---@param container LuaGuiElement
+---@param fuel_name string?
+---@return LuaGuiElement
+local function add_fuel_button(container, fuel_name)
+    local filters = {
+        { filter = "fuel" },
+        { filter = "hidden", mode = "and", invert = true }
+    }
+    local b = container.add { type = "choose-elem-button", elem_type = "item", elem_filters = filters }
+    b.elem_value = fuel_name
+    tools.set_name_handler(b, np("preferred_fuels"))
+    return b
+end
+
 ---@param g Graph
 ---@param pmachine_flow LuaGuiElement
 local function set_machine_buttons(g, pmachine_flow)
@@ -61,6 +75,17 @@ local function set_machine_buttons(g, pmachine_flow)
         end
     end
     add_machine_button(pmachine_flow)
+end
+
+---@param g Graph
+---@param pfuel_flow LuaGuiElement
+local function set_fuel_buttons(g, pfuel_flow)
+    if g.preferred_fuels then
+        for _, fuel_name in pairs(g.preferred_fuels) do
+            add_fuel_button(pfuel_flow, fuel_name)
+        end
+    end
+    add_fuel_button(pfuel_flow)
 end
 
 ---@param g Graph
@@ -242,6 +267,10 @@ function settings_panel.create(player_index)
     local pbeacon_module_flow = flow.add { type = "flow", direction = "horizontal", name = "preferred_beacon_modules" }
     set_module_buttons(g, pbeacon_module_flow, g.preferred_beacon_modules)
 
+    flow.add { type = "label", caption = { np("preferred_fuels") } }
+    local pfuel_flow = flow.add { type = "table", direction = "horizontal", name = "preferred_fuels", column_count = 6 }
+    set_fuel_buttons(g, pfuel_flow)
+
     if script.active_mods["quality"] then
         flow.add { type = "label", caption = { np("recipe_quality") } }
 
@@ -357,6 +386,18 @@ tools.on_named_event(np("preferred_modules"), defines.events.on_gui_elem_changed
         blist_on_gui_elem_changed(e, add_module_button)
     end)
 
+tools.on_named_event(np("preferred_fuels"), defines.events.on_gui_click,
+    ---@param e EventData.on_gui_click
+    function(e)
+        blist_on_click(e, add_fuel_button)
+    end)
+
+tools.on_named_event(np("preferred_fuels"), defines.events.on_gui_elem_changed,
+    ---@param e EventData.on_gui_elem_changed
+    function(e)
+        blist_on_gui_elem_changed(e, add_fuel_button)
+    end)
+
 tools.on_named_event(np("lab_pack"), defines.events.on_gui_click,
 ---@param e EventData.on_gui_click
 function(e)
@@ -426,6 +467,7 @@ local function save(player, frame)
     g.preferred_beacon = tools.signal_to_id(field_table.preferred_beacon.elem_value --[[@as SignalFilter]])
     g.preferred_beacon_count = tonumber(field_table.preferred_beacon_count.text) or 0
     g.preferred_beacon_modules = blist_values(field_table.preferred_beacon_modules)
+    g.preferred_fuels = blist_values(field_table.preferred_fuels)
 
     local default_quality = field_table.default_recipe_quality
     if default_quality then
@@ -524,6 +566,7 @@ tools.on_named_event(np("copy"), defines.events.on_gui_click,
         copy.preferred_beacon = field_table.preferred_beacon.elem_value --[[@as string]]
         copy.preferred_beacon_count = tonumber(field_table.preferred_beacon_count.text) or 0
         copy.preferred_beacon_modules = blist_values(field_table.preferred_beacon_modules)
+        copy.preferred_fuels = blist_values(field_table.preferred_fuels)
         local vars = tools.get_vars(player)
         vars.copy_g = copy
     end
@@ -555,6 +598,9 @@ tools.on_named_event(np("paste"), defines.events.on_gui_click,
 
         field_table.preferred_beacon_modules.clear()
         set_module_buttons(copy, field_table.preferred_beacon_modules, copy.preferred_beacon_modules)
+
+        field_table.preferred_fuels.clear()
+        set_fuel_buttons(copy, field_table.preferred_fuels)
 
         field_table.preferred_beacon.elem_value = copy.preferred_beacon
         field_table.preferred_beacon_count.text = copy.preferred_beacon_count and tostring(copy.preferred_beacon_count) or ""

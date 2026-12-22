@@ -65,6 +65,8 @@ local tools = require("scripts.tools")
 ---@field production_failed LocalisedString?
 ---@field production_recipes_failed {[string]:boolean}
 ---@field total_energy number
+---@field energy_by_category {[string]:number}?
+---@field energy_usage_per_s {[string]:number}?
 ---@field bound_products {[string]:boolean}
 
 ---@class GraphConfig
@@ -75,6 +77,7 @@ local tools = require("scripts.tools")
 ---@field preferred_beacon string?
 ---@field preferred_beacon_count integer
 ---@field preferred_beacon_modules string[]
+---@field preferred_fuels string[]?
 ---@field iovalues {[string]:number|boolean}
 ---@field color_index integer
 ---@field use_machine_in_inventory boolean?

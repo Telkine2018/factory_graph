@@ -585,8 +585,8 @@ tools.on_named_event(np("product"), defines.events.on_gui_hover,
         if not g.product_inputs then
             if gproduct.derived_from then
                 local type, name, temperature = string.gmatch(product_name, "([^/]+)/([^/]+)/([^/]+)")()
-                product_info = "[img=" .. type .. "/" .. name .. "] "
-                product_label = tags.label .. " " .. tostring(temperature) .. " °C"
+                local product_info = "[img=" .. type .. "/" .. name .. "] "
+                local product_label = tags.label .. " " .. tostring(temperature) .. " °C"
                 e.element.tooltip = { np("product_button_tooltip2"), product_info, product_label }
             end
             return
@@ -1231,7 +1231,118 @@ function product_panel.update_machine_panel(g, setup_flow, summary_flow)
     end
 
     summary_flow.clear()
-    summary_flow.add { type = "label", caption = { np("total_energy"), g.total_energy and luautil.format_number(g.total_energy or "", true) } }
+    ---@type { key: string, energy: number }[]
+    local energy_entries = {}
+    if g.energy_by_category then
+        for key, energy in pairs(g.energy_by_category) do
+            if energy > 0 then
+                table.insert(energy_entries, { key = key, energy = energy })
+            end
+        end
+    end
+    table.sort(energy_entries, function(a, b)
+        if a.energy ~= b.energy then
+            return a.energy > b.energy
+        end
+        return a.key < b.key
+    end)
+
+    if #energy_entries > 0 then
+        local energy_table = summary_flow.add { type = "table", column_count = 4, style = prefix .. "_default_table", draw_vertical_lines = true }
+        energy_table.style.horizontally_stretchable = true
+        local energy_icon_size = 24
+        local player_index = summary_flow.player_index
+
+        for _, entry in pairs(energy_entries) do
+            local key = entry.key
+            ---@type string?
+            local sprite
+            ---@type LocalisedString
+            local energy_label = key
+
+            local item_name = string.match(key, "^item/(.+)$")
+            local fluid_name = string.match(key, "^fluid/(.+)$")
+            local burner_categories = string.match(key, "^burner/(.+)$")
+
+            if item_name then
+                local item_proto = prototypes.item[item_name]
+                if item_proto then
+                    sprite = "item/" .. item_name
+                    local translated = translations.get_item_name(player_index, item_name)
+                    energy_label = (translated and translated ~= "") and translated or item_proto.localised_name
+                end
+            elseif fluid_name then
+                local fluid_proto = prototypes.fluid[fluid_name]
+                if fluid_proto then
+                    sprite = "fluid/" .. fluid_name
+                    local translated = translations.get_fluid_name(player_index, fluid_name)
+                    energy_label = (translated and translated ~= "") and translated or fluid_proto.localised_name
+                end
+            elseif burner_categories then
+                ---@type LocalisedString[]
+                local parts = {}
+                for category in string.gmatch(burner_categories, "[^,]+") do
+                    local cat_proto = prototypes.fuel_category[category]
+                    table.insert(parts, cat_proto and cat_proto.localised_name or category)
+                end
+                if #parts == 1 then
+                    energy_label = parts[1]
+                elseif #parts > 1 then
+                    ---@type LocalisedString[]
+                    local combined = { "" }
+                    for i, part in ipairs(parts) do
+                        if i > 1 then
+                            table.insert(combined, ", ")
+                        end
+                        table.insert(combined, part)
+                    end
+                    energy_label = combined
+                end
+            elseif key == "electric" then
+                sprite = "utility/electricity_icon"
+                energy_label = { np("energy_electric") }
+            elseif key == "heat" then
+                sprite = "utility/heat_icon"
+                energy_label = { np("energy_heat") }
+            elseif key == "fluid" then
+                energy_label = { np("energy_fluid") }
+            elseif key == "burner" then
+                energy_label = { np("energy_burner") }
+            elseif key == "void" then
+                energy_label = { np("energy_void") }
+            end
+
+            if sprite and helpers.is_valid_sprite_path(sprite) then
+                local icon = energy_table.add { type = "sprite", sprite = sprite, resize_to_sprite = false }
+                icon.style.size = energy_icon_size
+                icon.style.stretch_image_to_widget_size = true
+            else
+                local empty = energy_table.add { type = "empty-widget" }
+                empty.style.size = energy_icon_size
+            end
+
+            local name_label = energy_table.add { type = "label", caption = energy_label }
+            name_label.style.right_margin = 10
+
+            local power_label = energy_table.add {
+                type = "label",
+                caption = "[color=cyan]" .. luautil.format_number(entry.energy, true) .. "W[/color]"
+            }
+            power_label.style.horizontal_align = "right"
+
+            local usage_rate = (item_name or fluid_name) and g.energy_usage_per_s and g.energy_usage_per_s[key]
+            if usage_rate and usage_rate > 0 then
+                local rate_label = energy_table.add {
+                    type = "label",
+                    caption = luautil.format_number(fround(usage_rate), true) .. "/s"
+                }
+                rate_label.style.horizontal_align = "right"
+                rate_label.style.left_margin = 10
+            else
+                energy_table.add { type = "empty-widget" }
+            end
+        end
+    end
 
     summary_flow.add { type = "line" }
     local per_machine_table = summary_flow.add { type = "table", column_count = 5, style = prefix .. "_default_table", draw_vertical_lines = true }

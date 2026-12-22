@@ -467,6 +467,13 @@ function graph.remove_unused(g)
                 end
             end
         end
+        if g.preferred_fuels then
+            for i = #g.preferred_fuels, 1, -1 do
+                if prototypes.item[g.preferred_fuels[i]] == nil then
+                    table.remove(g.preferred_fuels, i)
+                end
+            end
+        end
     end
     return changed
 end

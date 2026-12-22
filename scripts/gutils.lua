@@ -593,6 +593,7 @@ local saved_graph_fields = {
     "preferred_beacon",
     "preferred_beacon_count",
     "preferred_beacon_modules",
+    "preferred_fuels",
     "iovalues",
     "visibility",
     "color_index",

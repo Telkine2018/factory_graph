@@ -51,6 +51,113 @@ local function get_energy(machine)
     return energy
 end
 
+---@param burner LuaBurnerPrototype
+---@param preferred_fuels string[]?
+---@return string?
+local function get_preferred_fuel(burner, preferred_fuels)
+    local burner_categories = burner.fuel_categories
+    if not burner_categories or not preferred_fuels then
+        return nil
+    end
+    for _, fuel_name in ipairs(preferred_fuels) do
+        local item = prototypes.item[fuel_name]
+        if item and item.fuel_categories then
+            for _, category in ipairs(item.fuel_categories) do
+                if burner_categories[category] then
+                    return fuel_name
+                end
+            end
+        end
+    end
+    return nil
+end
+
+---@param machine ProductionMachine
+---@param g Graph?
+---@return string?
+local function get_energy_key(machine, g)
+    local proto = machine and machine.machine
+    if not proto then return nil end
+
+    if proto.electric_energy_source_prototype then
+        return "electric"
+    elseif proto.burner_prototype then
+        local burner = proto.burner_prototype
+        local preferred_fuel = get_preferred_fuel(burner, g and g.preferred_fuels)
+        if preferred_fuel then
+            return "item/" .. preferred_fuel
+        end
+        local categories = {}
+        if burner.fuel_categories then
+            for category, _ in pairs(burner.fuel_categories) do
+                table.insert(categories, category)
+            end
+        end
+        if #categories > 0 then
+            table.sort(categories)
+            return "burner/" .. table.concat(categories, ",")
+        end
+        return "burner"
+    elseif proto.fluid_energy_source_prototype then
+        local fluid_source = proto.fluid_energy_source_prototype
+        local filter = fluid_source.fluid_box and fluid_source.fluid_box.filter
+        if filter then
+            return "fluid/" .. filter.name
+        end
+        return "fluid"
+    elseif proto.heat_energy_source_prototype then
+        return "heat"
+    elseif proto.void_energy_source_prototype then
+        return "void"
+    end
+    return nil
+end
+
+---@param machine ProductionMachine
+---@param energy number
+---@param energy_key string
+---@return number?
+local function get_energy_usage_per_s(machine, energy, energy_key)
+    local proto = machine and machine.machine
+    if not proto or energy <= 0 then return nil end
+
+    local item_name = string.match(energy_key, "^item/(.+)$")
+    if item_name and proto.burner_prototype then
+        local item_proto = prototypes.item[item_name]
+        if item_proto and item_proto.fuel_value and item_proto.fuel_value > 0 then
+            local effectivity = proto.burner_prototype.effectivity or 1
+            if effectivity > 0 then
+                return energy / (item_proto.fuel_value * effectivity)
+            end
+        end
+        return nil
+    end
+
+    local fluid_name = string.match(energy_key, "^fluid/(.+)$")
+    if fluid_name and proto.fluid_energy_source_prototype then
+        local fluid_source = proto.fluid_energy_source_prototype
+        local fluid_proto = prototypes.fluid[fluid_name]
+        if not fluid_proto then return nil end
+
+        if fluid_source.burns_fluid then
+            if fluid_proto.fuel_value and fluid_proto.fuel_value > 0 then
+                return energy / fluid_proto.fuel_value
+            end
+        else
+            local max_temp = fluid_source.maximum_temperature
+            local default_temp = fluid_proto.default_temperature
+            local heat_capacity = fluid_proto.heat_capacity
+            if max_temp and default_temp and heat_capacity and max_temp > default_temp and max_temp < math.huge and heat_capacity > 0 then
+                return energy / ((max_temp - default_temp) * heat_capacity)
+            elseif fluid_source.fluid_usage_per_tick and fluid_source.fluid_usage_per_tick > 0 then
+                return fluid_source.fluid_usage_per_tick * machine.count * 60
+            end
+        end
+    end
+
+    return nil
+end
+
 ---@param module LuaItemPrototype
 ---@param module_quality string
 ---@param effectivity number
@@ -89,6 +196,7 @@ end
 production.get_product_amount = get_product_amount
 production.get_ingredient_amount = get_ingredient_amount
 production.get_energy = get_energy
+production.get_energy_key = get_energy_key
 
 
 ---@param g Graph
@@ -257,10 +365,16 @@ function production.compute_products(g, machines, manual_mode)
     local product_inputs = {}
     ---@type table<string, number>
     local product_outputs = {}
+    ---@type table<string, number>
+    local energy_by_category = {}
+    ---@type table<string, number>
+    local energy_usage_per_s = {}
 
     g.product_inputs = product_inputs
     g.product_outputs = product_outputs
     g.total_energy = 0
+    g.energy_by_category = energy_by_category
+    g.energy_usage_per_s = energy_usage_per_s
 
     if not machines then
         machines = production.get_machines(g)
@@ -309,7 +423,18 @@ function production.compute_products(g, machines, manual_mode)
                 end
 
                 if machine.grecipe.visible then
-                    g.total_energy = g.total_energy + get_energy(machine)
+                    local energy = get_energy(machine)
+                    g.total_energy = g.total_energy + energy
+                    if energy > 0 then
+                        local energy_key = get_energy_key(machine, g)
+                        if energy_key then
+                            energy_by_category[energy_key] = (energy_by_category[energy_key] or 0) + energy
+                            local usage_per_s = get_energy_usage_per_s(machine, energy, energy_key)
+                            if usage_per_s and usage_per_s > 0 then
+                                energy_usage_per_s[energy_key] = (energy_usage_per_s[energy_key] or 0) + usage_per_s
+                            end
+                        end
+                    end
                 end
             end
         end
@@ -912,6 +1037,8 @@ function production.clear(g)
     end
     g.product_inputs = nil
     g.product_outputs = nil
+    g.energy_by_category = nil
+    g.energy_usage_per_s = nil
     g.production_failed = nil
     gutils.fire_production_data_change(g)
 end
