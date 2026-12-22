@@ -16,7 +16,7 @@ local gutils = require("scripts.gutils")
 
 ---@class ModuleInfo
 ---@field name string
----@field effects ModuleEffects
+---@field effects Effect
 ---@field category string
 
 ---@class MachineDb
@@ -39,7 +39,6 @@ local category_to_machines
 ---@param machine LuaEntityPrototype
 ---@return MachineInfo
 function machinedb.get_machine(machine)
-
     ---@type MachineInfo
     local existing = machinedb.machines[machine.name]
     if existing then
@@ -53,7 +52,7 @@ function machinedb.get_machine(machine)
             if fb.production_type == "input" then
                 fluid_input = fluid_input + 1
             elseif fb.production_type == "output" then
-                fluid_output = fluid_output +1
+                fluid_output = fluid_output + 1
             elseif fb.production_type == "input-output" then
                 fluid_input = fluid_input + 1
                 fluid_output = fluid_output + 1
@@ -151,13 +150,25 @@ function machinedb.get_default_config(g, recipe_name, enabled_cache)
     end
 
     machinedb.initialize()
-    local machines                 = category_to_machines[recipe.category]
+    local machines = {}
+    local machine_set = {}
+    for _, category in pairs(recipe.categories) do
+        local machines_2 = category_to_machines[category]
+        if machines_2 then
+            for _, m_machine in pairs(machines_2) do
+                if not machine_set[m_machine.name] then
+                    machine_set[m_machine.name] = true
+                    table.insert(machines, m_machine)
+                end
+            end
+        end
+    end
 
     local preferred_machines       = g.preferred_machines
     local preferred_modules        = g.preferred_modules
     local preferred_beacon_modules = g.preferred_beacon_modules
 
-    if not machines or #machines == 0 then
+    if not machines or table_size(machines) == 0 then
         return nil
     end
 
@@ -374,16 +385,19 @@ function machinedb.compute_recipes_productivities(g)
     local productivities = {}
     for name, force_tech in pairs(techs) do
         local tech = prototypes.technology[name]
-        for _, effect in pairs(tech.effects) do
-            if effect.type == "change-recipe-productivity" then
-                local recipe = effect.recipe
-                local change = effect.change
-                local productivity = productivities[recipe] or 0
-                for level = 1, force_tech.level - 1 do
-                    productivity = productivity + change
-                end
-                if productivity > 0 then
-                    productivities[recipe] = productivity
+        if force_tech.researched or (force_tech.level > tech.level) then
+            for _, effect in pairs(tech.effects) do
+                if effect.type == "change-recipe-productivity" then
+                    local recipe = effect.recipe
+                    local change = effect.change
+                    local productivity = productivities[recipe] or 0
+                    local max_level = force_tech.level
+                    for level = 1, max_level do
+                        productivity = productivity + change
+                    end
+                    if productivity > 0 then
+                        productivities[recipe] = productivity
+                    end
                 end
             end
         end
@@ -394,11 +408,9 @@ end
 ---@param recipe_name string
 ---@return MachineInfo[]
 function machinedb.get_machines_for_recipe(recipe_name)
-
     local recipe = gutils.get_recipe_prototype(recipe_name)
     if not recipe then return {} end
 
-    local category = recipe.category
     if not machinedb.initialized then
         machinedb.initialize()
     end
@@ -421,29 +433,23 @@ function machinedb.get_machines_for_recipe(recipe_name)
             fluid_output = fluid_output + 1
         end
     end
-    
+
     ---@type MachineInfo[]
     local machines = {}
 
     ---@param m MachineInfo
-    local function add_machine(m) 
-        if ingredient_count <= m.ingredient_count 
-                and product_count <= m.max_item_product_count 
-                and fluid_input <= m.fluid_input
-                and fluid_output <= m.fluid_output
-                then
+    local function add_machine(m)
+        if ingredient_count <= m.ingredient_count
+            and product_count <= m.max_item_product_count
+            and fluid_input <= m.fluid_input
+            and fluid_output <= m.fluid_output
+        then
             table.insert(machines, m);
         end
     end
 
-    local base_machines = category_to_machines[category]
-    local additional_categories  = recipe.additional_categories 
-    for _, machine in pairs(base_machines) do
-        add_machine(machine)
-    end
-
-    if additional_categories and #recipe.additional_categories > 0 then
-        for _, acategory in pairs(recipe.additional_categories ) do
+    if recipe.categories and #recipe.categories > 0 then
+        for _, acategory in pairs(recipe.categories) do
             local amachines = machinedb.category_to_machines[acategory]
             if amachines then
                 for _, amachine in pairs(amachines) do
@@ -451,9 +457,9 @@ function machinedb.get_machines_for_recipe(recipe_name)
                 end
             end
         end
-   end
+    end
 
-   return machines
+    return machines
 end
 
 return machinedb

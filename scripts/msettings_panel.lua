@@ -44,19 +44,21 @@ local function install_modules(container, g, config, grecipe)
     local allowed_module_categories2 = assembly_machine.allowed_module_categories
     for _, module in pairs(modules) do
         for effect, value in pairs(module.module_effects) do
-            if not assembly_machine.allowed_effects[effect] then
-                goto skip
-            end
-            if allowed_effects and not allowed_effects[effect] then
-                if effect ~= "quality" or value > 0 then
+            if module.module_effects[effect] > 0 then
+                if not assembly_machine.allowed_effects[effect] then
                     goto skip
                 end
-            end
-            if allowed_module_categories and not allowed_module_categories[module.category] then
-                goto skip
-            end
-            if allowed_module_categories2 and not allowed_module_categories2[module.category] then
-                goto skip
+                if allowed_effects and not allowed_effects[effect] then
+                    if effect ~= "quality" or value > 0 then
+                        goto skip
+                    end
+                end
+                if allowed_module_categories and not allowed_module_categories[module.category] then
+                    goto skip
+                end
+                if allowed_module_categories2 and not allowed_module_categories2[module.category] then
+                    goto skip
+                end
             end
         end
         table.insert(allowed, module.name)

@@ -13,25 +13,21 @@ local math_precision = commons.math_precision
 
 --- Get product amount for one machine
 ---@param machine ProductionMachine
----@param product Product
+---@param p Product
 ---@return number
-local function get_product_amount(machine, product)
-    local probability = (product.probability or 1)
-    local amount = product.amount or ((product.amount_max + product.amount_min) / 2)
+local function get_product_amount(machine, p)
+    local shared_probability = (p.shared_probability and (p.shared_probability.max - p.shared_probability.min)) or 1
+    local probability = (p.independent_probability or 1) * shared_probability
+    local amount = p.amount or ((p.amount_max >= p.amount_min and (p.amount_max + p.amount_min) / 2 or p.amount_min))
+    local expected_per_craft = (amount + (p.extra_count_fraction or 0)) * probability
 
-    local catalyst_amount = product.catalyst_amount or 0
+    local ignored = p.ignored_by_productivity or 0
+    local productive_amount = math.max(0, expected_per_craft - ignored)
+
     local total
-    if catalyst_amount > 0 then
-        total = (amount * machine.limited_craft_s +
-            math.max(0, amount - catalyst_amount) * machine.productivity * machine.theorical_craft_s
-        ) * probability
-    else
-        total = (amount * machine.limited_craft_s + amount *
-            machine.productivity * machine.theorical_craft_s) * probability
-    end
-    amount = total
+    total = machine.theorical_craft_s * (expected_per_craft + productive_amount * machine.productivity)
 
-    return amount
+    return total
 end
 
 --- Get ingredient amount for one machine
@@ -58,7 +54,7 @@ end
 ---@param module LuaItemPrototype
 ---@param module_quality string
 ---@param effectivity number
----@return ModuleEffects
+---@return Effect
 function production.get_module_effect(module, module_quality, effectivity)
     local effects = module.module_effects
     local qproto = prototypes.quality[module_quality or "normal"]
@@ -135,10 +131,8 @@ function production.compute_machine(g, grecipe, config)
             end
         end
 
-        if not g.recipes_productivities then
-            g.recipes_productivities = machinedb.compute_recipes_productivities(g)
-        end
-        local research_productivity = g.recipes_productivities[recipe_name] or 0
+        local frecipe = g.player.force.recipes[recipe_name]
+        local research_productivity = (frecipe and frecipe.productivity_bonus) or 0
 
         local speed = 0
         ---@cast speed -nil
@@ -159,7 +153,7 @@ function production.compute_machine(g, grecipe, config)
             end
         end
 
-        ---@param effects ModuleEffects
+        ---@param effects Effect
         ---@param qmodifier number
         ---@param effectivity integer
         local function apply_effect(effects, qmodifier, effectivity)
@@ -239,7 +233,7 @@ function production.compute_machine(g, grecipe, config)
         machine.pollution = pollution
         machine.quality = quality / 10
 
-        if machine.machine then
+        if machine.machine and recipe then
             machine.theorical_craft_s = (1 + speed) * machine.machine.get_crafting_speed(smachine.quality) / recipe.energy
             machine.limited_craft_s = machine.theorical_craft_s
             machine.produced_craft_s = machine.limited_craft_s + productivity * machine.theorical_craft_s
