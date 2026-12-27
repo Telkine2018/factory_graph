@@ -1280,7 +1280,7 @@ if script then
     end)
 end
 
-local recipe_logging = true
+local recipe_logging = false
 local terminal_products = {
     ["stone-brick"] = true
 }

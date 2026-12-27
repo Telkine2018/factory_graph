@@ -1,4 +1,18 @@
 ---------------------------------------------------------------------------------------------------
+Version: 2.1.1
+Date: 27. 12. 2026.
+  Features:
+    - Add fuel management
+    - Add import details and improve item/fluid selection in recipe panel
+    - Automatically relax product constraints when exact solving fails, highlighting solver-relaxed products in green
+  Changes:
+    - Change global productivity computation
+  Bugfixes:
+    - Fix machine selection
+    - Fix machine computation
+    - Fix unresearched recipe handling
+    - Fix module selection
+---------------------------------------------------------------------------------------------------
 Version: 2.1.0
 Date: 29. 08. 2026.
   Changes:

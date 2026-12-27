@@ -478,6 +478,224 @@ function production.compute_recipes(g)
     return connected_recipes
 end
 
+---@param sorted_list SortedEquation[]
+---@param all_recipes {[string]:boolean}
+---@param deferred {[string]:boolean}
+---@return boolean ok
+---@return {[string]:number} machine_counts
+---@return string? failed
+---@return {[string]:boolean} failed_recipes
+local function solve_exact_matrix(sorted_list, all_recipes, deferred)
+    local equation_list = {}
+    local constant_list = {}
+    for _, sorted in pairs(sorted_list) do
+        table.insert(equation_list, tools.table_dup(sorted.eq))
+        table.insert(constant_list, sorted.constant)
+    end
+
+    local function trim(v) return abs(v) > math_precision and v or nil end
+
+    local failed = nil
+    local name_map = {}
+    local var_list = {}
+    local failed_recipes = {}
+    local free_recipes = tools.table_dup(all_recipes)
+
+    for i = 1, #equation_list do
+        ---@type table<string, number>
+        local pivot_eq = equation_list[i]
+
+        -- find pivot
+        local pivot_var, pivot_value, pivot_deferred
+        for var_name, value in pairs(pivot_eq) do
+            if value ~= 0 and not name_map[var_name] then
+                local var_deferred = deferred[var_name]
+                if not pivot_value or (not var_deferred and pivot_deferred) then
+                    pivot_var = var_name
+                    pivot_value = value
+                    pivot_deferred = deferred[var_name]
+                elseif var_deferred and not pivot_deferred then
+                elseif abs(value) > abs(pivot_value) then
+                    pivot_var = var_name
+                    pivot_value = value
+                end
+            end
+        end
+        if not pivot_value then goto next_eq end
+
+        name_map[pivot_var] = true
+        for n, v in pairs(pivot_eq) do
+            pivot_eq[n] = v / pivot_value
+        end
+        constant_list[i] = constant_list[i] / pivot_value
+        var_list[i] = pivot_var
+        free_recipes[pivot_var] = nil
+
+        for j = i + 1, #equation_list do
+            local eq_line = equation_list[j]
+            local pivot_coef = eq_line[pivot_var]
+            if pivot_coef then
+                for n, v in pairs(pivot_eq) do
+                    eq_line[n] = trim((eq_line[n] or 0) - pivot_coef * v)
+                end
+                constant_list[j] = constant_list[j] - pivot_coef * constant_list[i]
+            end
+
+            -- check linear depencies
+            if not next(eq_line) and abs(constant_list[j]) > math_precision then
+                failed_recipes[pivot_var] = true
+                failed = commons.production_failures.too_many_constraints
+            end
+        end
+
+        ::next_eq::
+    end
+
+    -- Reverse
+    for i = #equation_list, 1, -1 do
+        ---@type table<string, number>
+        local pivot_eq = equation_list[i]
+        local pivot_var = var_list[i]
+        for j = i - 1, 1, -1 do
+            local eq_line = equation_list[j]
+            local pivot_coef = eq_line[pivot_var]
+            if pivot_coef then
+                for n, v in pairs(pivot_eq) do
+                    eq_line[n] = trim((eq_line[n] or 0) - pivot_coef * v)
+                end
+                constant_list[j] = constant_list[j] - pivot_coef * constant_list[i]
+            end
+        end
+    end
+
+    -- Compute end values
+    ---@type table<string, number>
+    local machine_counts = {}
+    local count = #equation_list
+
+    if table_size(free_recipes) > 1 then
+        local free_values = {}
+        for name, _ in pairs(free_recipes) do
+            free_values[name] = 0
+        end
+
+        local change = true
+        local iter = 1
+        while change and iter < 4 do
+            change = false
+            iter = iter + 1
+            for i = #equation_list, 1, -1 do
+                local eq = equation_list[i]
+                local c = constant_list[i]
+
+                local min_free_value, min_eqvalue, min_var_name
+                for eqname, eqvalue in pairs(eq) do
+                    local free_value = free_values[eqname]
+                    if free_value then
+                        c = c - free_value * eqvalue
+                        if not min_free_value or min_free_value < free_value then
+                            min_free_value = free_value
+                            min_var_name = eqname
+                            min_eqvalue = eqvalue
+                        end
+                    end
+                end
+                if min_free_value then
+                    local delta = c / min_eqvalue
+                    if delta > 0.001 then
+                        local newvalue = min_free_value + delta
+                        free_values[min_var_name] = newvalue
+                        change = true
+                    end
+                end
+            end
+        end
+
+        for name, _ in pairs(free_recipes) do
+            machine_counts[name] = free_values[name]
+        end
+    else
+        local main_var = next(free_recipes)
+        if main_var then
+            local minv, maxv
+            for i = 1, count do
+                local eq = equation_list[i]
+                local coef = eq[main_var]
+                local cst = constant_list[i]
+
+                if coef then
+                    if abs(coef) < math_precision then
+                        if abs(cst) > math_precision then
+                            failed = commons.production_failures.linear_dependecy
+                            failed_recipes[main_var] = true
+                        end
+                    else
+                        local limit = cst / coef
+                        if coef >= 0 then
+                            if not maxv or limit < maxv then
+                                maxv = limit
+                            end
+                        else
+                            if not minv or limit > minv then
+                                minv = limit
+                            end
+                        end
+                    end
+                end
+            end
+
+            --- compute end value
+            local main_value = 0
+            if minv then
+                if maxv then
+                    main_value = math.min(maxv, minv)
+                    if minv > maxv then
+                        failed = commons.production_failures.too_many_constraints
+                        failed_recipes[main_var] = true
+                    end
+                else
+                    main_value = minv
+                end
+            elseif maxv then
+                main_value = maxv
+            end
+            if not main_value or main_value < 0 then
+                failed = commons.production_failures.too_many_constraints
+                failed_recipes[main_var] = true
+            else
+                machine_counts[main_var] = main_value
+            end
+        end
+    end
+
+    for i = count, 1, -1 do
+        local eq = equation_list[i]
+        local recipe_name = var_list[i]
+
+        if recipe_name then
+            local machine_count = constant_list[i]
+            for name, value in pairs(eq) do
+                if name ~= recipe_name then
+                    local mc = machine_counts[name]
+                    if mc then
+                        machine_count = machine_count - mc * value
+                    end
+                end
+            end
+            if abs(machine_count) < math_precision then
+                machine_count = 0
+            end
+            machine_counts[recipe_name] = machine_count
+            if machine_count < 0 then
+                failed = commons.production_failures.too_many_constraints
+                failed_recipes[recipe_name] = true
+            end
+        end
+    end
+
+    return (failed == nil), machine_counts, failed, failed_recipes
+end
+
 ---@param g Graph
 function production.compute_matrix(g)
     local connected_recipes = production.compute_recipes(g)
@@ -487,6 +705,7 @@ function production.compute_matrix(g)
 
     g.real_manual_mode = g.manual_mode
     gutils.clean_iovalues(g)
+    g.relaxed_products = nil
 
     local failed = nil
 
@@ -676,227 +895,101 @@ function production.compute_matrix(g)
             return not result
         end
     )
-    local equation_list = {}
-    local constant_list = {}
-    local product_name_list = {}
-    for _, sorted in pairs(sorted_list) do
-        table.insert(equation_list, sorted.eq)
-        table.insert(constant_list, sorted.constant)
-        table.insert(product_name_list, sorted.product_name)
-    end
+    local ok, machine_counts, exact_failed, failed_recipes = solve_exact_matrix(sorted_list, all_recipes, deferred)
+    failed = exact_failed
 
-    local function trim(v) return abs(v) > math_precision and v or nil end
-
-    local machine_counts
-    local name_map = {}
-    local var_list = {}
-    local failed_recipes = {}
-
-    free_recipes = tools.table_dup(all_recipes)
-
-    for i = 1, #equation_list do
-        ---@type table<string, number>
-        local pivot_eq = equation_list[i]
-
-        -- find pivot
-        local pivot_var, pivot_value, pivot_deferred
-        for var_name, value in pairs(pivot_eq) do
-            if value ~= 0 and not name_map[var_name] then
-                local var_deferred = deferred[var_name]
-                if not pivot_value or (not var_deferred and pivot_deferred)
-                then
-                    pivot_var = var_name
-                    pivot_value = value
-                    pivot_deferred = deferred[var_name]
-                elseif var_deferred and not pivot_deferred then
-                elseif abs(value) > abs(pivot_value) then
-                    pivot_var = var_name
-                    pivot_value = value
+    if not ok then
+        local function score_counts(counts)
+            local active, total, neg_count, neg_sum = 0, 0, 0, 0
+            for _, v in pairs(counts) do
+                if v > math_precision then
+                    active = active + 1
+                    total = total + v
+                elseif v < -math_precision then
+                    neg_count = neg_count + 1
+                    neg_sum = neg_sum - v
                 end
             end
-        end
-        if not pivot_value then goto next_eq end
-
-        name_map[pivot_var] = true
-        for n, v in pairs(pivot_eq) do
-            pivot_eq[n] = v / pivot_value
-        end
-        constant_list[i] = constant_list[i] / pivot_value
-        var_list[i] = pivot_var
-        free_recipes[pivot_var] = nil
-
-        for j = i + 1, #equation_list do
-            local eq_line = equation_list[j]
-            local pivot_coef = eq_line[pivot_var]
-            if pivot_coef then
-                for n, v in pairs(pivot_eq) do
-                    eq_line[n] = trim((eq_line[n] or 0) - pivot_coef * v)
-                end
-                constant_list[j] = constant_list[j] - pivot_coef * constant_list[i]
-            end
-
-            -- check linear depencies
-            if not next(eq_line) and abs(constant_list[j]) > math_precision then
-                failed_recipes[pivot_var] = true
-                failed = commons.production_failures.too_many_constraints
-            end
+            return active, total, neg_count, neg_sum
         end
 
-        ::next_eq::
-    end
-
-
-    -- Reverse
-    for i = #equation_list, 1, -1 do
-        ---@type table<string, number>
-        local pivot_eq = equation_list[i]
-
-        -- find pivot
-        local pivot_var = var_list[i]
-        for j = i - 1, 1, -1 do
-            local eq_line = equation_list[j]
-            local pivot_coef = eq_line[pivot_var]
-            if pivot_coef then
-                for n, v in pairs(pivot_eq) do
-                    eq_line[n] = trim((eq_line[n] or 0) - pivot_coef * v)
-                end
-                constant_list[j] = constant_list[j] - pivot_coef * constant_list[i]
-            end
-        end
-        ::next_eq::
-    end
-
-    -- Compute end values
-    ---@type table<string, number>
-    machine_counts = {}
-    local count = #equation_list
-    local main_var
-
-    ---@param recipe_name any
-    ---@param machine_count any
-    local function compensate(recipe_name, machine_count)
-        --- compensate < 0
-        machine_counts[recipe_name] = machine_count
-    end
-
-    if table_size(free_recipes) > 1 then
-        local free_values = {}
-        for name, _ in pairs(free_recipes) do
-            free_values[name] = 0
-        end
-
-        local change = true
-        local iter = 1
-        while change and iter < 4 do
-            change = false
-            iter = iter + 1
-            for i = #equation_list, 1, -1 do
-                local eq = equation_list[i]
-                local c = constant_list[i]
-
-                local min_free_value, min_eqvalue, min_var_name
-                for eqname, eqvalue in pairs(eq) do
-                    local free_value = free_values[eqname]
-                    if free_value then
-                        c = c - free_value * eqvalue
-                        if not min_free_value or min_free_value < free_value then
-                            min_free_value = free_value
-                            min_var_name = eqname
-                            min_eqvalue = eqvalue
-                        end
-                    end
-                end
-                if min_free_value then
-                    local delta = c / min_eqvalue
-                    if delta > 0.001 then
-                        local newvalue = min_free_value + delta
-                        free_values[min_var_name] = newvalue
-                        change = true
-                    end
+        local function filter_sorted(excluded)
+            local filtered = {}
+            for _, s in ipairs(sorted_list) do
+                if not excluded[s.product_name] then
+                    table.insert(filtered, s)
                 end
             end
+            return filtered
         end
 
-        for name, _ in pairs(free_recipes) do
-            machine_counts[name] = free_values[name]
-        end
-    else
-        main_var = next(free_recipes)
-        if main_var then
-            local minv, maxv
-            for i = 1, count do
-                local eq = equation_list[i]
-                local coef = eq[main_var]
-                local cst = constant_list[i]
+        local relaxed_set = {}
+        local best_counts
 
-                if coef then
-                    if abs(coef) < math_precision then
-                        if abs(cst) > math_precision then
-                            failed = commons.production_failures.linear_dependecy
-                            failed_recipes[main_var] = true
-                        end
-                    else
-                        local limit = cst / coef
-                        if coef >= 0 then
-                            if not maxv or limit < maxv then
-                                maxv = limit
+        -- Try relaxing internal 0-balance products first, then user iovalues if needed
+        local candidate_groups = {
+            function(s) return not iovalues[s.product_name] end,
+            function(s) return not not iovalues[s.product_name] end
+        }
+
+        for _, group_pred in ipairs(candidate_groups) do
+            if best_counts then break end
+            for _ = 1, #sorted_list do
+                local best_ok_name, best_ok_counts, best_ok_active, best_ok_total
+                local best_step_name, best_step_neg, best_step_neg_sum, best_step_active
+
+                for _, s in ipairs(sorted_list) do
+                    if not relaxed_set[s.product_name] and group_pred(s) then
+                        relaxed_set[s.product_name] = true
+                        local sub = filter_sorted(relaxed_set)
+                        local ex_ok, ex_counts = solve_exact_matrix(sub, all_recipes, deferred)
+                        local active, total, neg_count, neg_sum = score_counts(ex_counts)
+
+                        if ex_ok then
+                            if not best_ok_active or active > best_ok_active or
+                                (active == best_ok_active and total > best_ok_total + math_precision) then
+                                best_ok_name = s.product_name
+                                best_ok_counts = ex_counts
+                                best_ok_active = active
+                                best_ok_total = total
                             end
-                        else
-                            if not minv or limit > minv then
-                                minv = limit
+                        elseif not best_ok_name then
+                            if not best_step_neg or neg_count < best_step_neg or
+                                (neg_count == best_step_neg and neg_sum < best_step_neg_sum - math_precision) or
+                                (neg_count == best_step_neg and abs(neg_sum - best_step_neg_sum) <= math_precision and active > best_step_active) then
+                                best_step_name = s.product_name
+                                best_step_neg = neg_count
+                                best_step_neg_sum = neg_sum
+                                best_step_active = active
                             end
                         end
+
+                        relaxed_set[s.product_name] = nil
                     end
                 end
-            end
 
-            --- compute end value
-            local main_value = 0
-            if minv then
-                if maxv then
-                    main_value = math.min(maxv, minv)
-                    if minv > maxv then
-                        failed = commons.production_failures.too_many_constraints
-                        failed_recipes[main_var] = true
-                    end
+                if best_ok_name then
+                    relaxed_set[best_ok_name] = true
+                    best_counts = best_ok_counts
+                    break
+                elseif best_step_name then
+                    relaxed_set[best_step_name] = true
                 else
-                    main_value = minv
+                    break
                 end
-            elseif maxv then
-                main_value = maxv
-            end
-            if not main_value or main_value < 0 then
-                failed = commons.production_failures.too_many_constraints
-                failed_recipes[main_var] = true
-            else
-                machine_counts[main_var] = main_value
             end
         end
-    end
 
-    for i = count, 1, -1 do
-        local eq = equation_list[i]
-        local recipe_name = var_list[i]
-
-        if recipe_name then
-            local machine_count = constant_list[i]
-            for name, value in pairs(eq) do
-                if name ~= recipe_name then
-                    local mc = machine_counts[name]
-                    if mc then
-                        machine_count = machine_count - mc * value
-                    end
-                end
+        if best_counts then
+            local relaxed_products = {}
+            for pname, _ in pairs(relaxed_set) do
+                relaxed_products[pname] = true
+                bound_products[pname] = nil
             end
-            if abs(machine_count) < math_precision then
-                machine_count = 0
-            end
-            machine_counts[recipe_name] = machine_count
-            if machine_count < 0 then
-                failed = commons.production_failures.too_many_constraints
-                failed_recipes[recipe_name] = true
-                compensate(recipe_name, machine_count)
-            end
+            g.relaxed_products = relaxed_products
+            machine_counts = best_counts
+            failed = nil
+            failed_recipes = {}
         end
     end
 
@@ -1040,6 +1133,7 @@ function production.clear(g)
     g.energy_by_category = nil
     g.energy_usage_per_s = nil
     g.production_failed = nil
+    g.relaxed_products = nil
     gutils.fire_production_data_change(g)
 end
 

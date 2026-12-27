@@ -298,7 +298,7 @@ local function set_output_value(g, product_name, qtlabel, toplabel)
     if value == 0 then
         caption = "0"
     else
-        is_unlinked = value == true
+        is_unlinked = (value == true) or (g.relaxed_products and g.relaxed_products[product_name])
         if is_unlinked then
             value = nil
             mark = "*"
@@ -430,6 +430,8 @@ function product_panel.create_product_tables(player)
 
             if g.iovalues[product_name] then
                 b.style = red_button
+            elseif g.relaxed_products and g.relaxed_products[product_name] then
+                b.style = green_button
             else
                 value = value
                 if value then
@@ -474,6 +476,8 @@ local function update_products(g)
                 local value = set_output_value(g, product_name, b.label, b.toplabel)
                 if g.iovalues[product_name] then
                     b.style = red_button
+                elseif g.relaxed_products and g.relaxed_products[product_name] then
+                    b.style = green_button
                 else
                     if value then
                         if value < 0 then
