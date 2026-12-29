@@ -486,34 +486,47 @@ end
 ---@return string? failed
 ---@return {[string]:boolean} failed_recipes
 local function solve_exact_matrix(sorted_list, all_recipes, deferred)
+    local count = #sorted_list
     local equation_list = {}
     local constant_list = {}
-    for _, sorted in pairs(sorted_list) do
-        table.insert(equation_list, tools.table_dup(sorted.eq))
-        table.insert(constant_list, sorted.constant)
+    local var_rows = {}
+    for i = 1, count do
+        local sorted = sorted_list[i]
+        local eq = {}
+        for k, v in pairs(sorted.eq) do
+            eq[k] = v
+            local rows = var_rows[k]
+            if not rows then
+                rows = {}
+                var_rows[k] = rows
+            end
+            rows[i] = true
+        end
+        equation_list[i] = eq
+        constant_list[i] = sorted.constant
     end
 
-    local function trim(v) return abs(v) > math_precision and v or nil end
-
     local failed = nil
-    local name_map = {}
     local var_list = {}
     local failed_recipes = {}
-    local free_recipes = tools.table_dup(all_recipes)
+    local free_recipes = {}
+    for k, v in pairs(all_recipes) do
+        free_recipes[k] = v
+    end
 
-    for i = 1, #equation_list do
+    for i = 1, count do
         ---@type table<string, number>
         local pivot_eq = equation_list[i]
 
         -- find pivot
         local pivot_var, pivot_value, pivot_deferred
         for var_name, value in pairs(pivot_eq) do
-            if value ~= 0 and not name_map[var_name] then
+            if value ~= 0 then
                 local var_deferred = deferred[var_name]
                 if not pivot_value or (not var_deferred and pivot_deferred) then
                     pivot_var = var_name
                     pivot_value = value
-                    pivot_deferred = deferred[var_name]
+                    pivot_deferred = var_deferred
                 elseif var_deferred and not pivot_deferred then
                 elseif abs(value) > abs(pivot_value) then
                     pivot_var = var_name
@@ -523,28 +536,48 @@ local function solve_exact_matrix(sorted_list, all_recipes, deferred)
         end
         if not pivot_value then goto next_eq end
 
-        name_map[pivot_var] = true
+        pivot_eq[pivot_var] = 1
         for n, v in pairs(pivot_eq) do
-            pivot_eq[n] = v / pivot_value
+            if n ~= pivot_var then
+                pivot_eq[n] = v / pivot_value
+            end
         end
-        constant_list[i] = constant_list[i] / pivot_value
+        local pivot_cst = constant_list[i] / pivot_value
+        constant_list[i] = pivot_cst
         var_list[i] = pivot_var
         free_recipes[pivot_var] = nil
 
-        for j = i + 1, #equation_list do
-            local eq_line = equation_list[j]
-            local pivot_coef = eq_line[pivot_var]
-            if pivot_coef then
-                for n, v in pairs(pivot_eq) do
-                    eq_line[n] = trim((eq_line[n] or 0) - pivot_coef * v)
-                end
-                constant_list[j] = constant_list[j] - pivot_coef * constant_list[i]
-            end
+        local p_rows = var_rows[pivot_var]
+        if p_rows then
+            for j in pairs(p_rows) do
+                if j > i then
+                    local eq_line = equation_list[j]
+                    local pivot_coef = eq_line[pivot_var]
+                    if pivot_coef then
+                        eq_line[pivot_var] = nil
+                        for n, v in pairs(pivot_eq) do
+                            if n ~= pivot_var then
+                                local old_v = eq_line[n]
+                                local nv = (old_v or 0) - pivot_coef * v
+                                if abs(nv) > math_precision then
+                                    eq_line[n] = nv
+                                    if not old_v then
+                                        var_rows[n][j] = true
+                                    end
+                                elseif old_v then
+                                    eq_line[n] = nil
+                                end
+                            end
+                        end
+                        constant_list[j] = constant_list[j] - pivot_coef * pivot_cst
 
-            -- check linear depencies
-            if not next(eq_line) and abs(constant_list[j]) > math_precision then
-                failed_recipes[pivot_var] = true
-                failed = commons.production_failures.too_many_constraints
+                        -- check linear depencies
+                        if not next(eq_line) and abs(constant_list[j]) > math_precision then
+                            failed_recipes[pivot_var] = true
+                            failed = commons.production_failures.too_many_constraints
+                        end
+                    end
+                end
             end
         end
 
@@ -552,18 +585,42 @@ local function solve_exact_matrix(sorted_list, all_recipes, deferred)
     end
 
     -- Reverse
-    for i = #equation_list, 1, -1 do
-        ---@type table<string, number>
-        local pivot_eq = equation_list[i]
+    for i = count, 1, -1 do
         local pivot_var = var_list[i]
-        for j = i - 1, 1, -1 do
-            local eq_line = equation_list[j]
-            local pivot_coef = eq_line[pivot_var]
-            if pivot_coef then
-                for n, v in pairs(pivot_eq) do
-                    eq_line[n] = trim((eq_line[n] or 0) - pivot_coef * v)
+        if pivot_var then
+            ---@type table<string, number>
+            local pivot_eq = equation_list[i]
+            pivot_eq[pivot_var] = nil
+            local pivot_cst = constant_list[i]
+            local p_rows = var_rows[pivot_var]
+            if p_rows then
+                if next(pivot_eq) then
+                    for j in pairs(p_rows) do
+                        if j < i then
+                            local eq_line = equation_list[j]
+                            local pivot_coef = eq_line[pivot_var]
+                            if pivot_coef then
+                                eq_line[pivot_var] = nil
+                                for n, v in pairs(pivot_eq) do
+                                    local nv = (eq_line[n] or 0) - pivot_coef * v
+                                    eq_line[n] = abs(nv) > math_precision and nv or nil
+                                end
+                                constant_list[j] = constant_list[j] - pivot_coef * pivot_cst
+                            end
+                        end
+                    end
+                else
+                    for j in pairs(p_rows) do
+                        if j < i then
+                            local eq_line = equation_list[j]
+                            local pivot_coef = eq_line[pivot_var]
+                            if pivot_coef then
+                                eq_line[pivot_var] = nil
+                                constant_list[j] = constant_list[j] - pivot_coef * pivot_cst
+                            end
+                        end
+                    end
                 end
-                constant_list[j] = constant_list[j] - pivot_coef * constant_list[i]
             end
         end
     end
@@ -571,9 +628,9 @@ local function solve_exact_matrix(sorted_list, all_recipes, deferred)
     -- Compute end values
     ---@type table<string, number>
     local machine_counts = {}
-    local count = #equation_list
+    local main_var = next(free_recipes)
 
-    if table_size(free_recipes) > 1 then
+    if main_var and next(free_recipes, main_var) then
         local free_values = {}
         for name, _ in pairs(free_recipes) do
             free_values[name] = 0
@@ -584,7 +641,7 @@ local function solve_exact_matrix(sorted_list, all_recipes, deferred)
         while change and iter < 4 do
             change = false
             iter = iter + 1
-            for i = #equation_list, 1, -1 do
+            for i = count, 1, -1 do
                 local eq = equation_list[i]
                 local c = constant_list[i]
 
@@ -614,81 +671,92 @@ local function solve_exact_matrix(sorted_list, all_recipes, deferred)
         for name, _ in pairs(free_recipes) do
             machine_counts[name] = free_values[name]
         end
-    else
-        local main_var = next(free_recipes)
-        if main_var then
-            local minv, maxv
-            for i = 1, count do
-                local eq = equation_list[i]
-                local coef = eq[main_var]
-                local cst = constant_list[i]
+    elseif main_var then
+        local minv, maxv
+        for i = 1, count do
+            local eq = equation_list[i]
+            local coef = eq[main_var]
+            local cst = constant_list[i]
 
-                if coef then
-                    if abs(coef) < math_precision then
-                        if abs(cst) > math_precision then
-                            failed = commons.production_failures.linear_dependecy
-                            failed_recipes[main_var] = true
-                        end
-                    else
-                        local limit = cst / coef
-                        if coef >= 0 then
-                            if not maxv or limit < maxv then
-                                maxv = limit
-                            end
-                        else
-                            if not minv or limit > minv then
-                                minv = limit
-                            end
-                        end
-                    end
-                end
-            end
-
-            --- compute end value
-            local main_value = 0
-            if minv then
-                if maxv then
-                    main_value = math.min(maxv, minv)
-                    if minv > maxv then
-                        failed = commons.production_failures.too_many_constraints
+            if coef then
+                if abs(coef) < math_precision then
+                    if abs(cst) > math_precision then
+                        failed = commons.production_failures.linear_dependecy
                         failed_recipes[main_var] = true
                     end
                 else
-                    main_value = minv
+                    local limit = cst / coef
+                    if coef >= 0 then
+                        if not maxv or limit < maxv then
+                            maxv = limit
+                        end
+                    else
+                        if not minv or limit > minv then
+                            minv = limit
+                        end
+                    end
                 end
-            elseif maxv then
-                main_value = maxv
             end
-            if not main_value or main_value < 0 then
-                failed = commons.production_failures.too_many_constraints
-                failed_recipes[main_var] = true
+        end
+
+        --- compute end value
+        local main_value = 0
+        if minv then
+            if maxv then
+                main_value = math.min(maxv, minv)
+                if minv > maxv then
+                    failed = commons.production_failures.too_many_constraints
+                    failed_recipes[main_var] = true
+                end
             else
-                machine_counts[main_var] = main_value
+                main_value = minv
             end
+        elseif maxv then
+            main_value = maxv
+        end
+        if not main_value or main_value < 0 then
+            failed = commons.production_failures.too_many_constraints
+            failed_recipes[main_var] = true
+        else
+            machine_counts[main_var] = main_value
         end
     end
 
-    for i = count, 1, -1 do
-        local eq = equation_list[i]
-        local recipe_name = var_list[i]
-
-        if recipe_name then
-            local machine_count = constant_list[i]
-            for name, value in pairs(eq) do
-                if name ~= recipe_name then
+    if main_var then
+        for i = count, 1, -1 do
+            local recipe_name = var_list[i]
+            if recipe_name then
+                local eq = equation_list[i]
+                local machine_count = constant_list[i]
+                for name, value in pairs(eq) do
                     local mc = machine_counts[name]
                     if mc then
                         machine_count = machine_count - mc * value
                     end
                 end
+                if abs(machine_count) < math_precision then
+                    machine_count = 0
+                end
+                machine_counts[recipe_name] = machine_count
+                if machine_count < 0 then
+                    failed = commons.production_failures.too_many_constraints
+                    failed_recipes[recipe_name] = true
+                end
             end
-            if abs(machine_count) < math_precision then
-                machine_count = 0
-            end
-            machine_counts[recipe_name] = machine_count
-            if machine_count < 0 then
-                failed = commons.production_failures.too_many_constraints
-                failed_recipes[recipe_name] = true
+        end
+    else
+        for i = count, 1, -1 do
+            local recipe_name = var_list[i]
+            if recipe_name then
+                local machine_count = constant_list[i]
+                if abs(machine_count) < math_precision then
+                    machine_count = 0
+                end
+                machine_counts[recipe_name] = machine_count
+                if machine_count < 0 then
+                    failed = commons.production_failures.too_many_constraints
+                    failed_recipes[recipe_name] = true
+                end
             end
         end
     end
