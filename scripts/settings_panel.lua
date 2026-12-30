@@ -243,6 +243,11 @@ function settings_panel.create(player_index)
     flow.add { type = "label", caption = { np("use_machine_in_inventory") } }
     flow.add { type = "checkbox", state = not not g.use_machine_in_inventory, name = "use_machine_in_inventory" }
 
+    local vars = tools.get_vars(player)
+    flow.add { type = "label", caption = { np("filter_machines_by_surface") } }
+    flow.add { type = "checkbox", state = not not vars.filter_machines_by_surface, name = "filter_machines_by_surface",
+        tooltip = { np("filter_machines_by_surface_tooltip") } }
+
     flow.add { type = "label", caption = { np("preferred_machines") } }
     local pmachine_flow = flow.add { type = "table", direction = "horizontal", name = "preferred_machines", column_count = 6 }
     set_machine_buttons(g, pmachine_flow)
@@ -459,6 +464,8 @@ local function save(player, frame)
 
     local signal = field_table.current_layer.elem_value --[[@as SignalID]]
     g.current_layer = tools.signal_to_sprite(signal)
+    local vars = tools.get_vars(player)
+    vars.filter_machines_by_surface = field_table.filter_machines_by_surface.state
     g.use_machine_in_inventory = field_table.use_machine_in_inventory.state
     g.manual_mode = field_table.manual_mode.state
     g.preferred_machines = blist_values(field_table.preferred_machines)

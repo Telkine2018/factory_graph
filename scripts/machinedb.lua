@@ -164,6 +164,8 @@ function machinedb.get_default_config(g, recipe_name, enabled_cache)
         end
     end
 
+    machines = gutils.filter_machines_by_surface(g.player, machines)
+
     local preferred_machines       = g.preferred_machines
     local preferred_modules        = g.preferred_modules
     local preferred_beacon_modules = g.preferred_beacon_modules

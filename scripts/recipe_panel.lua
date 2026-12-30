@@ -175,7 +175,7 @@ function recipe_panel.create(player_index, grecipe)
     local label = flow.add { type = "label", caption = { np("speed"), tostring(recipe.energy) --[[@as any]] } }
     label.style.top_margin = 5
 
-    local machines = machinedb.get_machines_for_recipe(recipe.name)
+    local machines = gutils.filter_machines_by_surface(player, machinedb.get_machines_for_recipe(recipe.name))
 
     local technologies = prototypes.get_technology_filtered { { filter = "unlocks-recipe", recipe = recipe.name } }
     if technologies and #technologies > 0 then

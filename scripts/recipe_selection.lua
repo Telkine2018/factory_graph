@@ -699,6 +699,7 @@ function recipe_selection.display_recipes(player, recipes, recipe_table)
     table.sort(sorted_list, function(r1, r2) return r1.localised < r2.localised end)
 
     local img_arrow = commons.prefix .. "_arrow"
+    local current_surface = gutils.get_real_surface(player)
 
     for _, recipe_element in pairs(sorted_list) do
         local recipe_col1 = recipe_table.add { type = "flow", direction = "horizontal" }
@@ -818,8 +819,16 @@ function recipe_selection.display_recipes(player, recipes, recipe_table)
 
             local tooltip = { "", table.concat(tooltip_builder), "\n", { np("time") }, ":", tostring(recipe.energy), "s " }
 
+            local machines = gutils.filter_machines_by_surface(player, machinedb.get_machines_for_recipe(recipe_name))
+            local has_machine = #machines > 0
+            local is_authorized = gutils.is_authorized_on_surface(recipe, current_surface)
+
             local b_recipe = recipe_col1.add { type = "choose-elem-button", elem_type = "recipe", recipe = gutils.get_recipe_base_name(recipe_name) }
-            b_recipe.style = recipe_button_style
+            if not is_authorized or not has_machine then
+                b_recipe.style = commons.buttons.red
+            else
+                b_recipe.style = recipe_button_style
+            end
             b_recipe.locked = true
             b_recipe.style.size = general_button_size
             tools.set_name_handler(b_recipe, np("recipe"), { recipe_name = recipe_name })
@@ -840,8 +849,7 @@ function recipe_selection.display_recipes(player, recipes, recipe_table)
                 end
             end
 
-            local machines = machinedb.get_machines_for_recipe(recipe_name)
-            if machines and #machines > 0 then
+            if has_machine then
                 local machine_names = {}
                 for _, machineinfo in pairs(machines) do
                     table.insert(machine_names, machineinfo.name)

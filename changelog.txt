@@ -1,4 +1,10 @@
 ---------------------------------------------------------------------------------------------------
+Version: 2.1.2
+Date: 30. 12. 2026.
+  Features:
+    - Add global setting to filter machine lists and default machine selection by the player's current surface (physical or remote)
+    - Highlight recipes in red in the recipe selection list when not authorized on the current surface or when no machine can craft them
+---------------------------------------------------------------------------------------------------
 Version: 2.1.1
 Date: 27. 12. 2026.
   Features:

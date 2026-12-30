@@ -243,7 +243,7 @@ function msettings.create(player_index, grecipe)
     tools.set_name_handler(b, np("is_default"))
 
     machinedb.initialize()
-    local machines = machinedb.get_machines_for_recipe(grecipe.name)
+    local machines = gutils.filter_machines_by_surface(player, machinedb.get_machines_for_recipe(grecipe.name))
     local machine_names = {}
 
     if machines and #machines ~= 0 then

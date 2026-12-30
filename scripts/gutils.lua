@@ -1047,7 +1047,7 @@ function gutils.get_real_surface(player)
     else
         ---@type Extern
         local extern = vars.extern
-        if extern.surface.valid then
+        if extern and extern.surface and extern.surface.valid then
             return extern.surface, extern.position
         end
         if player.physical_surface then
@@ -1055,6 +1055,48 @@ function gutils.get_real_surface(player)
         end
         return game.surfaces("nauvis"), { 0, 0 }
     end
+end
+
+---@param prototype LuaEntityPrototype|LuaRecipePrototype?
+---@param surface LuaSurface?
+---@return boolean
+function gutils.is_authorized_on_surface(prototype, surface)
+    if not prototype or not surface or not surface.valid then
+        return true
+    end
+    local conditions = prototype.surface_conditions
+    if not conditions then
+        return true
+    end
+    for _, cond in pairs(conditions) do
+        local value = surface.get_property(cond.property)
+        if (cond.min and value < cond.min) or (cond.max and value > cond.max) then
+            return false
+        end
+    end
+    return true
+end
+
+---@param player LuaPlayer
+---@param machines MachineInfo[]?
+---@return MachineInfo[]
+function gutils.filter_machines_by_surface(player, machines)
+    if not machines then return {} end
+    local vars = tools.get_vars(player)
+    if not vars.filter_machines_by_surface then
+        return machines
+    end
+    local surface = gutils.get_real_surface(player)
+    if not surface or not surface.valid then
+        return machines
+    end
+    local filtered = {}
+    for _, m in pairs(machines) do
+        if gutils.is_authorized_on_surface(prototypes.entity[m.name], surface) then
+            table.insert(filtered, m)
+        end
+    end
+    return filtered
 end
 
 function gutils.clear_scanned_recipes(data)
