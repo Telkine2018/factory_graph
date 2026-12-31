@@ -3,6 +3,7 @@ local tools = require("scripts.tools")
 local translations = require("scripts.translations")
 local gutils = require("scripts.gutils")
 local drawing = require("scripts.drawing")
+local virtual_recipes = require("scripts.virtual_recipes")
 
 local prefix = commons.prefix
 
@@ -61,25 +62,283 @@ end
 
 ---@param g Graph
 ---@param name string
+---@param cache boolean?
 ---@return GProduct
-local function get_product(g, name)
+function graph.get_or_create_product(g, name, cache)
+    if cache == nil then cache = true end
     ---@type GProduct
     local product = g.products[name]
     if not product then
+        local base_name, q = string.match(name, "^(.+)/=/([^/]+)$")
         product = {
             name = name,
             ingredient_of = {},
             product_of = {},
-            is_root = true
+            is_root = true,
+            quality = q,
+            derived_from = base_name and g.products[base_name] or nil
         }
-        g.products[name] = product
+        if cache then
+            g.products[name] = product
+        end
     end
-    product.used = true
-    local product_recipe = g.recipes[name]
-    if product_recipe then
-        product_recipe.used = true
+    if cache then
+        product.used = true
+        local product_recipe = g.recipes[name]
+        if product_recipe then
+            product_recipe.used = true
+        end
     end
     return product
+end
+
+local get_product = graph.get_or_create_product
+
+---@param g Graph
+---@param pconfig ProductionConfig?
+---@return ProductionConfig?
+local function validate_production_config(g, pconfig)
+    if not pconfig then return nil end
+    ---@type boolean?
+    local failed = pconfig.machine_name and not prototypes.entity[tools.extract_name(pconfig.machine_name)]
+    failed = failed or (pconfig.beacon_name and not prototypes.entity[tools.extract_name(pconfig.beacon_name)])
+    if pconfig.machine_modules then
+        for _, module in pairs(pconfig.machine_modules) do
+            local module_name = tools.extract_name(module)
+            failed = failed or (module and not prototypes.item[module_name])
+        end
+    end
+    if pconfig.beacon_modules then
+        for _, module in pairs(pconfig.beacon_modules) do
+            local module_name = tools.extract_name(module)
+            failed = failed or (module and not prototypes.item[module_name])
+        end
+    end
+    if failed then
+        return nil
+    end
+    return pconfig
+end
+
+---@param g Graph
+---@param grecipe GRecipe
+---@param recipe LuaRecipe
+---@param cache boolean
+---@param fluids_with_temperature {[string]:GProduct}?
+local function populate_grecipe(g, grecipe, recipe, cache, fluids_with_temperature)
+    grecipe.hidden = recipe.hidden
+    grecipe.enabled = recipe.enabled and true or false
+    if cache then
+        grecipe.used = true
+    end
+
+    if recipe.ingredients then
+        grecipe.ingredients = {}
+        for _, ingredient in pairs(recipe.ingredients) do
+            local iname = ingredient.type .. "/" .. ingredient.name
+            local gproduct = get_product(g, iname, cache)
+
+            table.insert(grecipe.ingredients, gproduct)
+            if cache then
+                gproduct.ingredient_of[recipe.name] = grecipe
+            end
+            if ingredient.type == "fluid" and ingredient.minimum_temperature and ingredient.maximum_temperature then
+                grecipe.use_temperature = true
+            end
+        end
+    end
+
+    if recipe.products then
+        grecipe.products = {}
+        for _, production in pairs(recipe.products) do
+            if production.type ~= "research-progress" then
+                local iname = production.type .. "/" .. production.name
+                local gproduct = get_product(g, iname, cache)
+
+                if production.type == "fluid" and production.temperature then
+                    if gproduct.temperatures then
+                        if not gproduct.temperatures[production.temperature] then
+                            gproduct.temperatures[production.temperature] = true
+                        end
+                    else
+                        gproduct.temperatures = { [production.temperature] = true }
+                    end
+                    if fluids_with_temperature then
+                        fluids_with_temperature[gproduct.name] = gproduct
+                    end
+                    grecipe.use_temperature = true
+                end
+
+                table.insert(grecipe.products, gproduct)
+                if cache then
+                    gproduct.product_of[recipe.name] = grecipe
+                    gproduct.is_root = nil
+                end
+            end
+        end
+        if #grecipe.products == 1 and recipe.products[1].independent_probability == 0 then
+            grecipe.is_void = true
+        end
+    end
+end
+
+---@param g Graph
+---@param name string
+---@param create_only boolean?
+---@return GRecipe?
+function graph.create_virtual_recipe(g, name, create_only)
+    local def = virtual_recipes.get_def(name)
+    if not def then return nil end
+
+    local cache = not create_only
+    if cache and g.recipes[name] then
+        local existing = g.recipes[name]
+        existing.used = true
+        return existing
+    end
+
+    local qbase_name, qtarget = string.match(name, "^(.+)/@/([^/]+)$")
+    if qbase_name and qtarget then
+        local base = graph.get_or_create_recipe(g, qbase_name, create_only)
+        if base then
+            return gutils.get_quality_recipe(g, base, qtarget, nil, cache)
+        end
+        return nil
+    end
+
+    ---@type GRecipe
+    local grecipe = {
+        name = name,
+        ingredients = {},
+        products = {},
+        visible = cache and true or nil,
+        order = 1,
+        enabled = true,
+        hidden = false,
+        used = cache and true or nil,
+        virtual_type = def.virtual_type,
+        virtual_entity = def.virtual_entity,
+        virtual_fluid = def.virtual_fluid
+    }
+
+    for _, ing in pairs(def.ingredients) do
+        local iname = ing.type .. "/" .. ing.name
+        local gproduct = get_product(g, iname, cache)
+        table.insert(grecipe.ingredients, gproduct)
+        if cache then
+            gproduct.ingredient_of[name] = grecipe
+        end
+    end
+
+    for _, prod in pairs(def.products) do
+        local pname = prod.type .. "/" .. prod.name
+        local gproduct = get_product(g, pname, cache)
+        table.insert(grecipe.products, gproduct)
+        if cache then
+            gproduct.product_of[name] = grecipe
+            gproduct.is_root = nil
+        end
+    end
+
+    if cache then
+        g.recipes[name] = grecipe
+    end
+    return grecipe
+end
+
+---@param g Graph
+---@param product_name string
+---@param action integer?
+---@return {[string]:GRecipe}
+function graph.get_virtual_recipes_for_product(g, product_name, action)
+    local result = {}
+    local defs = virtual_recipes.find_for_product(product_name, action)
+    for _, def in pairs(defs) do
+        local grecipe = graph.create_virtual_recipe(g, def.name, true)
+        if grecipe then
+            result[def.name] = grecipe
+        end
+    end
+    return result
+end
+
+---@param g Graph
+---@param name string
+---@param create_only boolean?
+---@return GRecipe?
+function graph.get_or_create_recipe(g, name, create_only)
+    local cache = not create_only
+    if cache and g.recipes[name] then
+        local existing = g.recipes[name]
+        existing.used = true
+        return existing
+    end
+
+    local qbase_name, qtarget = string.match(name, "^(.+)/@/([^/]+)$")
+    if qbase_name and qtarget then
+        local base = graph.get_or_create_recipe(g, qbase_name, create_only)
+        if base then
+            return gutils.get_quality_recipe(g, base, qtarget, nil, cache)
+        end
+        return nil
+    end
+
+    local force = g.player and g.player.force
+    local recipe = force and force.recipes[name]
+    if recipe then
+        local excluded_categories = g.excluded_categories or {}
+        local excluded_subgroups = g.excluded_subgroups or {}
+        if excluded_categories[recipe.categories[1]] or excluded_subgroups[recipe.subgroup.name] then
+            return nil
+        end
+        ---@type GRecipe
+        local grecipe = {
+            name = name,
+            ingredients = {},
+            products = {},
+            visible = cache and true or nil,
+            order = 1,
+            hidden = recipe.hidden
+        }
+        if cache then
+            g.recipes[name] = grecipe
+        end
+        populate_grecipe(g, grecipe, recipe, cache, nil)
+        return grecipe
+    end
+
+    if graph.create_virtual_recipe then
+        local vrecipe = graph.create_virtual_recipe(g, name, create_only)
+        if vrecipe then
+            return vrecipe
+        end
+    end
+
+    -- Check product root recipe (e.g. "item/iron-ore" or "fluid/water")
+    local ptype, pname = string.match(name, "^([^/]+)/([^/]+)$")
+    if ptype and pname then
+        local valid = (ptype == "item" and prototypes.item[pname]) or (ptype == "fluid" and prototypes.fluid[pname])
+        if valid then
+            local product = get_product(g, name, cache)
+            ---@type GRecipe
+            local grecipe = {
+                name = name,
+                ingredients = {},
+                products = { product },
+                is_product = true,
+                visible = true,
+                used = cache and true or nil
+            }
+            if cache then
+                g.recipes[name] = grecipe
+                product.root_recipe = grecipe
+                product.product_of[name] = grecipe
+            end
+            return grecipe
+        end
+    end
+
+    return nil
 end
 
 ---@param g Graph
@@ -110,178 +369,130 @@ function graph.update_recipes(g, recipes, excluded_categories, excluded_subgroup
     ---@type {[string]:GProduct}
     local fluids_with_temperature = {}
 
-    for name, recipe in pairs(recipes) do
-        if not excluded_categories[recipe.categories[1]]
-            and not excluded_subgroups[recipe.subgroup.name] then
-            local grecipe = g.recipes[name]
-            if not grecipe then
-                grecipe = {
-                    name = name,
-                    ingredients = {},
-                    products = {},
-                    visible = true,
-                    order = 1,
-                    hidden = recipe.hidden
-                }
-                g.recipes[name] = grecipe
-                changed = true
-            else
-                grecipe.machine = nil
-                grecipe.hidden = recipe.hidden
-                grecipe.use_temperature = nil
-                if remove_derived then
-                    grecipe.i_temperatures = nil
-                    grecipe.p_temperatures = nil
+    if g.visibility == commons.visibility_all then
+        for name, recipe in pairs(recipes) do
+            if not excluded_categories[recipe.categories[1]]
+                and not excluded_subgroups[recipe.subgroup.name] then
+                local grecipe = g.recipes[name]
+                if not grecipe then
+                    grecipe = {
+                        name = name,
+                        ingredients = {},
+                        products = {},
+                        visible = true,
+                        order = 1,
+                        hidden = recipe.hidden
+                    }
+                    g.recipes[name] = grecipe
+                    changed = true
+                else
+                    grecipe.machine = nil
+                    grecipe.use_temperature = nil
+                    if remove_derived then
+                        grecipe.i_temperatures = nil
+                        grecipe.p_temperatures = nil
+                    end
+                    grecipe.production_config = validate_production_config(g, grecipe.production_config)
                 end
-                local pconfig = grecipe.production_config
-                if pconfig then
-                    ---@type boolean?
-                    local failed = pconfig.machine_name and not prototypes.entity[tools.extract_name(pconfig.machine_name)]
-                    failed = failed or (pconfig.beacon_name and not prototypes.entity[tools.extract_name(pconfig.beacon_name)])
-                    if pconfig.machine_modules then
-                        for _, module in pairs(pconfig.machine_modules) do
-                            local module_name = tools.extract_name(module)
-                            failed = failed or (module and not prototypes.item[module_name])
-                        end
-                    end
-                    if pconfig.beacon_modules then
-                        for _, module in pairs(pconfig.beacon_modules) do
-                            local module_name = tools.extract_name(module)
-                            failed = failed or (module and not prototypes.item[module_name])
-                        end
-                    end
-                    if failed then
-                        grecipe.production_config = nil
-                    end
-                end
+                populate_grecipe(g, grecipe, recipe, true, fluids_with_temperature)
             end
-            grecipe.used = true
-            if recipe.enabled then
-                grecipe.enabled = true
-            else
-                grecipe.enabled = false
-            end
-            if recipe.ingredients then
-                grecipe.ingredients = {}
-                for _, ingredient in pairs(recipe.ingredients) do
-                    local iname = ingredient.type .. "/" .. ingredient.name
-                    local gproduct = get_product(g, iname)
+        end
 
-                    table.insert(grecipe.ingredients, gproduct)
-                    gproduct.ingredient_of[recipe.name] = grecipe
-                end
-            end
-
-            if recipe.products then
-                grecipe.products = {}
-                for _, production in pairs(recipe.products) do
-                    if production.type ~= "research-progress" then
-                        local iname = production.type .. "/" .. production.name
-                        local gproduct = get_product(g, iname)
-
-                        if production.type == "fluid" and production.temperature then
-                            if gproduct.temperatures then
-                                if not gproduct.temperatures[production.temperature] then
-                                    gproduct.temperatures[production.temperature] = true
-                                end
-                            else
-                                gproduct.temperatures = { [production.temperature] = true }
-                            end
-                            fluids_with_temperature[gproduct.name] = gproduct
-                        end
-
-                        table.insert(grecipe.products, gproduct)
-                        gproduct.product_of[recipe.name] = grecipe
-                        gproduct.is_root = nil
+        local resources = prototypes.get_entity_filtered { { filter = "type", type = "resource" } }
+        for _, resource in pairs(resources) do
+            local minable = resource.mineable_properties
+            if minable and minable.minable and minable.products then
+                for _, p in pairs(minable.products) do
+                    if p.type ~= "research-progress" then
+                        local pname = p.type .. "/" .. p.name
+                        local product = get_product(g, pname, true)
+                        product.is_root = true
                     end
-                end
-                if #grecipe.products == 1 and recipe.products[1].independent_probability == 0 then
-                    grecipe.is_void = true
                 end
             end
         end
-    end
 
-    local resources = prototypes.get_entity_filtered { { filter = "type", type = "resource" } }
-    for _, resource in pairs(resources) do
-        local minable = resource.mineable_properties
-        if minable and minable.minable and minable.products then
-            for _, p in pairs(minable.products) do
-                if p.type ~= "research-progress" then
-                    local pname = p.type .. "/" .. p.name
-                    local product = get_product(g, pname)
-                    product.is_root = true
+        for gname, gproduct in pairs(fluids_with_temperature) do
+            local _, name = string.gmatch(gname, tools.signal_pattern)()
+            for recipe_name, grecipe in pairs(gproduct.ingredient_of) do
+                local recipe = prototypes.recipe[recipe_name]
+                if recipe then
+                    for _, ingredient in pairs(recipe.ingredients) do
+                        if ingredient.name == name and ingredient.minimum_temperature and ingredient.maximum_temperature then
+                            grecipe.use_temperature = true
+                        end
+                    end
                 end
             end
-        end
-    end
-
-    local debug_temperature = false
-
-    for gname, gproduct in pairs(fluids_with_temperature) do
-        local _, name = string.gmatch(gname, tools.signal_pattern)()
-
-        if debug_temperature then
-            log("Process temperature for " .. gname)
-        end
-        for recipe_name, grecipe in pairs(gproduct.ingredient_of) do
-            local recipe = prototypes.recipe[recipe_name]
-            for _, ingredient in pairs(recipe.ingredients) do
-                if ingredient.name == name then
-                    if ingredient.minimum_temperature and ingredient.maximum_temperature then
-                        grecipe.use_temperature = true
-                        if debug_temperature then
-                            log("Recipe ingredient with temperature =>" .. recipe_name .. "(" .. gname .. "[" .. ingredient.minimum_temperature .. "," .. ingredient.maximum_temperature .. "])")
+            for recipe_name, grecipe in pairs(gproduct.product_of) do
+                local recipe = prototypes.recipe[recipe_name]
+                if recipe then
+                    for _, product in pairs(recipe.products) do
+                        if product.temperature and product.name == name then
+                            grecipe.use_temperature = true
                         end
                     end
                 end
             end
         end
-        for recipe_name, grecipe in pairs(gproduct.product_of) do
-            local recipe = prototypes.recipe[recipe_name]
-            for _, product in pairs(recipe.products) do
-                if product.temperature and product.name == name then
-                    grecipe.use_temperature = true
-                    if debug_temperature then
-                        log("Recipe product with temperature =>" .. recipe_name .. "(" .. gname .. "[" .. product.temperature .. "]" .. ")")
+
+        for _, product in pairs(g.products) do
+            if product.used and product.is_root then
+                local name = product.name
+                local grecipe = product.root_recipe
+                if not grecipe then
+                    ---@type GRecipe
+                    grecipe = {
+                        name = name,
+                        ingredients = {},
+                        products = { product },
+                        is_product = true,
+                        visible = true,
+                        used = true
+                    }
+                    g.recipes[name] = grecipe
+                    product.root_recipe = grecipe
+                else
+                    product.root_recipe.used = true
+                end
+                product.product_of[name] = grecipe
+            end
+        end
+    else
+        -- Cached mode: only keep/refresh recipes used in current selection
+        for name, grecipe in pairs(g.selection) do
+            grecipe.machine = nil
+            grecipe.production_config = validate_production_config(g, grecipe.production_config)
+            local base = grecipe.derived_from or grecipe.quality_from or grecipe
+            local recipe = recipes[base.name]
+            if recipe and not excluded_categories[recipe.categories[1]] and not excluded_subgroups[recipe.subgroup.name] then
+                base.used = true
+                grecipe.used = true
+                if base == grecipe then
+                    populate_grecipe(g, grecipe, recipe, true, fluids_with_temperature)
+                else
+                    grecipe.enabled = recipe.enabled and true or false
+                    grecipe.hidden = recipe.hidden
+                    for _, i in pairs(grecipe.ingredients) do
+                        i.used = true
+                        i.ingredient_of[grecipe.name] = grecipe
+                    end
+                    for _, p in pairs(grecipe.products) do
+                        p.used = true
+                        p.product_of[grecipe.name] = grecipe
                     end
                 end
+            elseif grecipe.is_product or grecipe.virtual_type then
+                grecipe.used = true
+                for _, i in pairs(grecipe.ingredients) do
+                    i.used = true
+                    i.ingredient_of[grecipe.name] = grecipe
+                end
+                for _, p in pairs(grecipe.products) do
+                    p.used = true
+                    p.product_of[grecipe.name] = grecipe
+                end
             end
-        end
-    end
-
-    --[[
-    local pumps = prototypes.get_entity_filtered  { { filter = "type", type = "offshore-pump" } }
-    for _, pump in pairs(pumps) do
-        local box = pump.fluid_box
-        local fluid = box.filter
-        if fluid then
-            local product = get_product(g, "fluid/" .. fluid.name)
-            product.is_root = true
-        end
-    end
-    ]]
-
-    for _, product in pairs(g.products) do
-        if product.used and product.is_root then
-            local name = product.name
-            local grecipe = product.root_recipe
-            if not grecipe then
-                ---@type GRecipe
-                grecipe = {
-                    name = name,
-                    ingredients = {},
-                    products = { product },
-                    is_product = true,
-                    visible = true,
-                    used = true
-                }
-                g.recipes[name] = grecipe
-                product.root_recipe = grecipe
-            else
-                product.root_recipe.used = true
-            end
-            product.product_of[name] = grecipe
         end
     end
 
@@ -329,9 +540,10 @@ end
 ---@param product_name string
 function graph.get_product_recipe(g, product_name)
     local recipe = g.recipes[product_name]
-    local product = g.products[product_name]
+    local product = graph.get_or_create_product(g, product_name, true)
     if recipe then
         recipe.visible = true
+        recipe.used = true
         g.selection[recipe.name] = recipe
         product.product_of[recipe.name] = recipe
         return recipe
@@ -346,6 +558,7 @@ function graph.get_product_recipe(g, product_name)
         used = true
     }
     g.recipes[product_name] = recipe
+    product.root_recipe = recipe
     product.product_of[product_name] = recipe
     return recipe
 end
@@ -376,7 +589,8 @@ function graph.remove_unused(g)
 
     if not remove_derived then
         for _, grecipe in pairs(g.recipes) do
-            if grecipe.derived_from and grecipe.derived_from.used then
+            local parent = grecipe.derived_from or grecipe.quality_from
+            if parent and parent.used then
                 grecipe.used = true
                 for _, i in pairs(grecipe.ingredients) do
                     i.ingredient_of[grecipe.name] = grecipe
@@ -386,7 +600,7 @@ function graph.remove_unused(g)
                 end
             elseif grecipe.is_product then
                 local base_name = string.gmatch(grecipe.name, "([^/]+/[^/]+)")()
-                if g.products[base_name].used then
+                if base_name and g.products[base_name] and g.products[base_name].used then
                     grecipe.used = true
                 end
             end
@@ -1138,18 +1352,21 @@ local function create_recipe_object(g, grecipe)
     local sprite_name
     local entity_name
     if grecipe.is_product then
-        sprite_name = grecipe.name
-        local derived_from = grecipe.products[1].derived_from
-        if derived_from then
-            sprite_name = derived_from.name
-        end
+        sprite_name = gutils.get_product_base_name(grecipe.name) or grecipe.name
         entity_name = e_product_name
     else
-        local recipe_name = grecipe.name
-        if grecipe.derived_from then
-            recipe_name = grecipe.derived_from.name
+        local base = grecipe.derived_from or grecipe.quality_from or grecipe
+        if base.virtual_type then
+            if base.virtual_type == "offshore-pump" then
+                sprite_name = "fluid/" .. base.virtual_entity
+            elseif base.virtual_type == "spoilage" then
+                sprite_name = "item/" .. base.virtual_entity
+            else
+                sprite_name = "entity/" .. base.virtual_entity
+            end
+        else
+            sprite_name = "recipe/" .. base.name
         end
-        sprite_name = "recipe/" .. recipe_name
         if grecipe.enabled then
             entity_name = e_recipe_name
         else
@@ -1163,6 +1380,22 @@ local function create_recipe_object(g, grecipe)
     ---@cast e_recipe -nil
     local scale = recipe_sprite_scale
     rendering.draw_sprite { surface = surface, sprite = sprite_name, target = e_recipe, x_scale = scale, y_scale = scale }
+    local q
+    if grecipe.is_product then
+        q = (grecipe.products[1] and grecipe.products[1].quality) or string.match(grecipe.name, "/=/([^/]+)$")
+    else
+        q = grecipe.recipe_quality or (grecipe.production_config and grecipe.production_config.recipe_quality)
+    end
+    if q and q ~= "normal" then
+        rendering.draw_sprite {
+            surface = surface,
+            sprite = "quality/" .. q,
+            target = { entity = e_recipe, offset = { -0.2, 0.2 } },
+            x_scale = scale * 0.55,
+            y_scale = scale * 0.55,
+            render_layer = "higher-object-above"
+        }
+    end
     grecipe.entity = e_recipe
     g.entity_map[e_recipe.unit_number] = grecipe
     return e_recipe
@@ -1287,26 +1520,37 @@ function graph.unselect(player)
 end
 
 ---@param g Graph
+---@param g Graph
 ---@param data SavingData
 function graph.load_saving(g, data)
     drawing.delete_content(g)
+    gutils.clear(g)
     local selection = {}
 
-    for _, grecipe in pairs(g.recipes) do
-        grecipe.layer = nil
+    for _, field in pairs(gutils.saved_graph_fields) do
+        if field ~= "visibility" then
+            g[field] = data.config[field]
+        end
+    end
+    if not g.color_index then g.color_index = 0 end
+    g.visibility = data.config.visibility
+
+    if g.visibility == commons.visibility_all then
+        graph.update_recipes(g, g.player.force.recipes, g.excluded_categories, g.excluded_subgroups)
     end
 
     for _, grecipe in pairs(data.selection) do
         local recipe_name = grecipe.name
-        local current = g.recipes[recipe_name]
+        local current = graph.get_or_create_recipe(g, recipe_name)
         if not current then
-            recipe_name = gutils.get_recipe_base_name(recipe_name)
-            local base = g.recipes[recipe_name]
+            local base_name = gutils.get_recipe_base_name(recipe_name)
+            local base = graph.get_or_create_recipe(g, base_name)
             if base then
                 current = gutils.get_derived_recipe(g, base, grecipe.i_temperatures, grecipe.p_temperatures)
             end
         end
         if current then
+            current.used = true
             selection[grecipe.name] = current
             current.layer = tools.check_sprite(grecipe.layer)
             current.mcount = grecipe.mcount
@@ -1318,13 +1562,6 @@ function graph.load_saving(g, data)
     end
     g.selection = selection
 
-    for _, field in pairs(gutils.saved_graph_fields) do
-        if field ~= "visibility" then
-            g[field] = data.config[field]
-        end
-    end
-    if not g.color_index then g.color_index = 0 end
-
     if data.colors then
         for product_name, color in pairs(data.colors) do
             local gproduct = g.products[product_name]
@@ -1334,7 +1571,6 @@ function graph.load_saving(g, data)
         end
     end
 
-    g.visibility = data.config.visibility
     graph.deferred_update(g.player, {
         selection_changed = true,
         do_redraw = true,
@@ -1351,8 +1587,18 @@ function graph.import_saving(g, data)
     local selection = g.selection
 
     for _, grecipe in pairs(data.selection) do
-        local current = g.recipes[grecipe.name]
-        selection[grecipe.name] = current
+        local current = graph.get_or_create_recipe(g, grecipe.name)
+        if not current then
+            local base_name = gutils.get_recipe_base_name(grecipe.name)
+            local base = graph.get_or_create_recipe(g, base_name)
+            if base then
+                current = gutils.get_derived_recipe(g, base, grecipe.i_temperatures, grecipe.p_temperatures)
+            end
+        end
+        if current then
+            current.used = true
+            selection[grecipe.name] = current
+        end
     end
     graph.refresh(g.player)
     gutils.fire_selection_change(g)

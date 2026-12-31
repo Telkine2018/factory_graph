@@ -156,6 +156,9 @@ end
 local function enable_config(field_table, is_default)
     local enabled = not is_default
     field_table.machine.enabled = enabled
+    if field_table.recipe_quality then
+        field_table.recipe_quality.enabled = enabled and (field_table.recipe_quality.tags and field_table.recipe_quality.tags.can_quality == true)
+    end
     for _, c in pairs(field_table.modules_scroll.modules_pane.children) do
         c.enabled = enabled
     end
@@ -223,7 +226,13 @@ function msettings.create(player_index, grecipe)
 
     config = tools.table_dup(config)
 
-    local technologies = prototypes.get_technology_filtered({ { filter = "unlocks-recipe", recipe = gutils.get_recipe_base_name(grecipe.name) } })
+    local technologies = {}
+    if not grecipe.virtual_type then
+        local base_name = gutils.get_recipe_base_name(grecipe.name)
+        if prototypes.recipe[base_name] then
+            technologies = prototypes.get_technology_filtered({ { filter = "unlocks-recipe", recipe = base_name } })
+        end
+    end
     if #technologies > 0 then
         local label = field_table.add { type = "label", caption = { np("technologies") } }
         local tech_flow = field_table.add { type = "flow" }
@@ -268,6 +277,26 @@ function msettings.create(player_index, grecipe)
     local signal = tools.id_to_signal(config.machine_name)
     b.elem_value = signal
     tools.set_name_handler(b, np("machine"), { recipe_name = grecipe.name })
+
+    if script.active_mods["quality"] then
+        local can_quality = gutils.has_item_ingredient(grecipe)
+        field_table.add { type = "label", caption = { np("recipe_quality") } }
+        local quality_items = {}
+        local quality_names = {}
+        local qselected = 1
+        local current_rq = can_quality and (config.recipe_quality or g.default_recipe_quality or "normal") or "normal"
+        for _, q in pairs(prototypes.quality) do
+            if not q.hidden then
+                table.insert(quality_items, { "", "[img=quality." .. q.name .. "] ", q.localised_name })
+                table.insert(quality_names, q.name)
+                if q.name == current_rq then
+                    qselected = #quality_items
+                end
+            end
+        end
+        local qb = field_table.add { type = "drop-down", name = "recipe_quality", items = quality_items, selected_index = qselected }
+        tools.set_name_handler(qb, np("recipe_quality"), { recipe_name = grecipe.name, quality_names = quality_names, can_quality = can_quality })
+    end
 
     field_table.add { type = "label", caption = { np("modules") } }
     local module_scroll = field_table.add { type = "scroll-pane", name = "modules_scroll" }
@@ -347,6 +376,19 @@ tools.on_named_event(np("is_default"), defines.events.on_gui_checked_state_chang
             end
 
             field_table.machine.elem_value = tools.id_to_signal(config.machine_name)
+            if field_table.recipe_quality then
+                local current_rq = config.recipe_quality or g.default_recipe_quality or "normal"
+                local idx = 1
+                for _, q in pairs(prototypes.quality) do
+                    if not q.hidden then
+                        if q.name == current_rq then
+                            field_table.recipe_quality.selected_index = idx
+                            break
+                        end
+                        idx = idx + 1
+                    end
+                end
+            end
             install_modules(field_table.modules_scroll.modules_pane, g, config, g.recipes[recipe_name])
 
             field_table.beacon.elem_value = tools.id_to_signal(config.beacon_name)
@@ -439,6 +481,19 @@ local function read_config(player)
         return nil
     end
     config.machine_modules = {}
+    local rq = field_table.recipe_quality
+    if rq and rq.selected_index then
+        local idx = rq.selected_index
+        for _, q in pairs(prototypes.quality) do
+            if not q.hidden then
+                idx = idx - 1
+                if idx == 0 then
+                    config.recipe_quality = q.name
+                    break
+                end
+            end
+        end
+    end
     for _, fmod in pairs(field_table.modules_scroll.modules_pane.children) do
         local module_id = tools.signal_to_id(fmod.elem_value)
         if module_id then
@@ -482,6 +537,11 @@ function msettings.save(player)
     else
         grecipe.production_config = config
     end
+    local effective_config = grecipe.production_config or machinedb.get_default_config(g, recipe_name, {})
+    local machine = effective_config and production.compute_machine(g, grecipe, effective_config) or nil
+    if gutils.sync_recipe_quality_products(g, grecipe, machine) then
+        graph.deferred_update(player, { do_layout = true, selection_changed = true })
+    end
     if not config then
         return
     end
@@ -498,6 +558,12 @@ function msettings.close(player)
         frame.destroy()
     end
 end
+
+tools.on_named_event(np("recipe_quality"), defines.events.on_gui_selection_state_changed,
+    ---@param e EventData.on_gui_selection_state_changed
+    function(e)
+        msettings.save(game.players[e.player_index])
+    end)
 
 tools.on_named_event(np("module_button"), defines.events.on_gui_elem_changed,
     ---@param e EventData.on_gui_elem_changed

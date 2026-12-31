@@ -363,10 +363,16 @@ local function draw_product_h(x, y, positive)
         x1 = x + marker_offset
         x = x - product_sprite_offset
     end
-    local sprite_name = current_product.derived_from and current_product.derived_from.name or current_product.name
+    local sprite_name = gutils.get_product_base_name(current_product.name) or current_product.name
     local id = rendering.draw_sprite { surface = current_surface, sprite = sprite_name, target = { x, y },
         x_scale = product_io_sprite_scale, y_scale = product_io_sprite_scale }
     table.insert(current_ids, id)
+    if current_product.quality and current_product.quality ~= "normal" then
+        local qid = rendering.draw_sprite { surface = current_surface, sprite = "quality/" .. current_product.quality,
+            target = { x - 0.08, y + 0.08 },
+            x_scale = product_io_sprite_scale * 0.55, y_scale = product_io_sprite_scale * 0.55 }
+        table.insert(current_ids, qid)
+    end
 
     local orientation = 0
 
@@ -406,10 +412,16 @@ local function draw_product_v(x, y, positive)
         y1 = y + marker_offset
         y = y - product_sprite_offset
     end
-    local sprite_name = current_product.derived_from and current_product.derived_from.name or current_product.name
+    local sprite_name = gutils.get_product_base_name(current_product.name) or current_product.name
     local id = rendering.draw_sprite { surface = current_surface, sprite = sprite_name, target = { x, y },
         x_scale = product_io_sprite_scale, y_scale = product_io_sprite_scale }
     table.insert(current_ids, id)
+    if current_product.quality and current_product.quality ~= "normal" then
+        local qid = rendering.draw_sprite { surface = current_surface, sprite = "quality/" .. current_product.quality,
+            target = { x - 0.08, y + 0.08 },
+            x_scale = product_io_sprite_scale * 0.55, y_scale = product_io_sprite_scale * 0.55 }
+        table.insert(current_ids, qid)
+    end
 
     local orientation = 0
 

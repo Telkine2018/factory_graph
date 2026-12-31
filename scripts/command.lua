@@ -167,6 +167,9 @@ tools.on_named_event(np("visibility"), defines.events.on_gui_selection_state_cha
                 g.visibility == commons.visibility_all or
                 g.visibility == commons.visibility_layers or
                 old_visibility == commons.visibility_layers   then
+            if old_visibility == commons.visibility_all or g.visibility == commons.visibility_all then
+                graph.update_recipes(g, player.force.recipes, g.excluded_categories, g.excluded_subgroups)
+            end
             graph.deferred_update(player, {
                 do_layout = true,
                 center_on_graph = true

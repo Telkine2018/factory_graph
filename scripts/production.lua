@@ -15,7 +15,7 @@ local math_precision = commons.math_precision
 ---@param machine ProductionMachine
 ---@param p Product
 ---@return number
-local function get_product_amount(machine, p)
+local function get_base_product_amount(machine, p)
     local shared_probability = (p.shared_probability and (p.shared_probability.max - p.shared_probability.min)) or 1
     local probability = (p.independent_probability or 1) * shared_probability
     local amount = p.amount or ((p.amount_max >= p.amount_min and (p.amount_max + p.amount_min) / 2 or p.amount_min))
@@ -24,8 +24,23 @@ local function get_product_amount(machine, p)
     local ignored = p.ignored_by_productivity or 0
     local productive_amount = math.max(0, expected_per_craft - ignored)
 
-    local total
-    total = machine.theorical_craft_s * (expected_per_craft + productive_amount * machine.productivity)
+    return machine.theorical_craft_s * (expected_per_craft + productive_amount * machine.productivity)
+end
+
+local function get_product_amount(machine, p)
+    local total = get_base_product_amount(machine, p)
+
+    if p.type == "item" and machine.grecipe then
+        if machine.grecipe.quality_percent then
+            total = total * machine.grecipe.quality_percent
+        elseif machine.grecipe.recipe_quality and machine.grecipe.recipe_quality ~= "normal" then
+            if machine.quality and machine.quality > 0 then
+                total = total * machine.quality
+            end
+        elseif machine.quality and machine.quality > 0 then
+            total = total * math.max(0, 1 - machine.quality)
+        end
+    end
 
     return total
 end
@@ -194,6 +209,7 @@ function production.get_module_effect(module, module_quality, effectivity)
 end
 
 production.get_product_amount = get_product_amount
+production.get_base_product_amount = get_base_product_amount
 production.get_ingredient_amount = get_ingredient_amount
 production.get_energy = get_energy
 production.get_energy_key = get_energy_key
@@ -213,6 +229,29 @@ function production.compute_machine(g, grecipe, config)
         local recipe_name = grecipe.name
         local recipe = gutils.get_recipe_prototype(recipe_name)
 
+        if grecipe.virtual_type == "spoilage" or not config or not config.machine_name then
+            if grecipe.virtual_type == "spoilage" and recipe then
+                machine = {
+                    name = recipe_name,
+                    recipe_name = recipe_name,
+                    machine_quality = "normal",
+                    grecipe = grecipe,
+                    recipe = recipe,
+                    config = config or { machine_modules = {}, beacon_count = 0 },
+                    modules = {},
+                    module_qualities = {},
+                    speed = 0,
+                    productivity = 0,
+                    consumption = 0,
+                    pollution = 0,
+                    quality = 0,
+                    theorical_craft_s = 1 / recipe.energy,
+                    limited_craft_s = 1 / recipe.energy,
+                    produced_craft_s = 1 / recipe.energy
+                }
+            end
+            goto skip
+        end
 
         local smachine = tools.id_to_signal(config.machine_name)
         ---@cast smachine -nil
@@ -225,7 +264,7 @@ function production.compute_machine(g, grecipe, config)
             recipe = recipe,
             machine = prototypes.entity[smachine.name],
             config = config,
-            recipe_quality = config.recipe_quality
+            recipe_quality = gutils.has_item_ingredient(grecipe) and (config.recipe_quality or "normal") or "normal"
         }
 
         machine.modules = {}
@@ -239,7 +278,7 @@ function production.compute_machine(g, grecipe, config)
             end
         end
 
-        local frecipe = g.player.force.recipes[recipe_name]
+        local frecipe = g.player.force.recipes[gutils.get_recipe_base_name(recipe_name)]
         local research_productivity = (frecipe and frecipe.productivity_bonus) or 0
 
         local speed = 0
@@ -342,7 +381,18 @@ function production.compute_machine(g, grecipe, config)
         machine.quality = quality / 10
 
         if machine.machine and recipe then
-            machine.theorical_craft_s = (1 + speed) * machine.machine.get_crafting_speed(smachine.quality) / recipe.energy
+            if grecipe.virtual_type == "offshore-pump" then
+                machine.theorical_craft_s = machine.machine.get_pumping_speed(smachine.quality) * 60
+            elseif grecipe.virtual_type == "mining" or grecipe.virtual_type == "pumpjack" then
+                productivity = productivity + (g.player.force.mining_drill_productivity_bonus or 0)
+                machine.productivity = productivity
+                machine.theorical_craft_s = (1 + speed) * (machine.machine.mining_speed or 1) / recipe.energy
+            elseif grecipe.virtual_type == "agriculture" then
+                -- Agricultural tower manages up to 47 plots in its 7x7 grid around the 3x3 tower
+                machine.theorical_craft_s = (1 + speed) * 47 / recipe.energy
+            else
+                machine.theorical_craft_s = (1 + speed) * machine.machine.get_crafting_speed(smachine.quality) / recipe.energy
+            end
             machine.limited_craft_s = machine.theorical_craft_s
             machine.produced_craft_s = machine.limited_craft_s + productivity * machine.theorical_craft_s
         else
@@ -407,18 +457,27 @@ function production.compute_products(g, machines, manual_mode)
                 end
 
                 for index, product in pairs(machine.recipe.products) do
-                    local pname = grecipe.products[index].name
-                    local coef = product_outputs[pname]
-                    if not coef then
-                        coef = 0
-                    end
-
-                    local amount = get_product_amount(machine, product)
-                    if abs(amount) <= math_precision then
-                        amount = 0
+                    local prod_name = grecipe.products[index].name
+                    local base_q = machine.recipe_quality or g.default_recipe_quality or "normal"
+                    if product.type == "item" and not grecipe.quality_percent and ((machine.quality and machine.quality > 0) or base_q ~= "normal") then
+                        local base_name = gutils.get_product_base_name(prod_name) or prod_name
+                        local base_amount = get_base_product_amount(machine, product)
+                        local dist = gutils.get_quality_distribution(g.player and g.player.force, base_q, machine.quality or 0)
+                        for _, entry in ipairs(dist) do
+                            local pname = (entry.quality == "normal") and base_name or (base_name .. "/=/" .. entry.quality)
+                            local amount = base_amount * entry.factor
+                            if abs(amount) > math_precision then
+                                product_outputs[pname] = (product_outputs[pname] or 0) + amount * machine_count
+                            end
+                        end
                     else
-                        local total = amount * machine_count
-                        product_outputs[pname] = coef + total
+                        local coef = product_outputs[prod_name] or 0
+                        local amount = get_product_amount(machine, product)
+                        if abs(amount) <= math_precision then
+                            amount = 0
+                        else
+                            product_outputs[prod_name] = coef + amount * machine_count
+                        end
                     end
                 end
 
@@ -785,24 +844,26 @@ function production.compute_matrix(g)
 
         if not grecipe.is_product then
             local config = grecipe.production_config
+            local failure_reason
             if not config then
-                config = machinedb.get_default_config(g, recipe_name, enabled_cache)
+                config, failure_reason = machinedb.get_default_config(g, recipe_name, enabled_cache)
             end
             if config then
                 local machine = compute_machine(g, grecipe, config)
                 grecipe.machine = machine
                 if machine then
-                    if not machine.machine then
+                    if not machine.machine and grecipe.virtual_type ~= "spoilage" then
                         g.production_failed = commons.production_failures.cannot_find_machine
                         g.production_recipes_failed = {
                             [recipe_name] = true
                         }
                         return
                     end
+                    gutils.sync_recipe_quality_products(g, grecipe, machine)
                     machines[recipe_name] = machine
                 end
             else
-                failed = commons.production_failures.use_handcraft_recipe
+                failed = failure_reason or commons.production_failures.use_handcraft_recipe
                 g.production_failed = failed
                 g.production_recipes_failed = { [recipe_name] = true }
                 return
@@ -862,30 +923,37 @@ function production.compute_matrix(g)
 
         index = 1
         for _, product in pairs(machine.recipe.products) do
-            local pname = grecipe.products[index].name
-            local eq = equations[pname]
-            if not eq then
-                eq = {}
-                equations[pname] = eq
-            end
-            is_output[pname] = true
-            local coef = eq[recipe_name]
-            if not coef then
-                coef = 0
+            local base_pname = grecipe.products[index].name
+            local function add_output(pname, amount)
+                local eq = equations[pname]
+                if not eq then
+                    eq = {}
+                    equations[pname] = eq
+                end
+                is_output[pname] = true
+                eq[recipe_name] = (eq[recipe_name] or 0) + amount
+                local products = product_to_recipes[pname]
+                if not products then
+                    products = { recipe_name }
+                    product_to_recipes[pname] = products
+                else
+                    table.insert(products, recipe_name)
+                end
             end
 
-            local amount = get_product_amount(machine, product)
-            coef = coef + amount
-            eq[recipe_name] = coef
-            all_recipes[recipe_name] = true
-
-            local products = product_to_recipes[pname]
-            if not products then
-                products = { recipe_name }
-                product_to_recipes[pname] = products
+            local base_q = machine.recipe_quality or g.default_recipe_quality or "normal"
+            if product.type == "item" and not grecipe.quality_percent and ((machine.quality and machine.quality > 0) or base_q ~= "normal") then
+                local base_name = gutils.get_product_base_name(base_pname) or base_pname
+                local base_amount = get_base_product_amount(machine, product)
+                local dist = gutils.get_quality_distribution(g.player and g.player.force, base_q, machine.quality or 0)
+                for _, entry in ipairs(dist) do
+                    local pname = (entry.quality == "normal") and base_name or (base_name .. "/=/" .. entry.quality)
+                    add_output(pname, base_amount * entry.factor)
+                end
             else
-                table.insert(products, recipe_name)
+                add_output(base_pname, get_product_amount(machine, product))
             end
+            all_recipes[recipe_name] = true
             index = index + 1
         end
     end

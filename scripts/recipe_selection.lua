@@ -47,6 +47,96 @@ local function load_base(options)
 end
 
 ---@param g Graph
+---@param g Graph
+---@param product_name string
+---@param action integer
+---@return {[string]:GRecipe}
+local function find_recipes_for_product(g, product_name, action)
+    local recipes = {}
+    local ptype, pname = gutils.split_name(product_name)
+    local pquality = string.match(product_name, "/=/([^/]+)$")
+    if g.player and pquality then
+        tools.get_vars(g.player).rs_target_quality = pquality
+    end
+    local target_q = (g.player and tools.get_vars(g.player).rs_target_quality) or pquality or g.default_recipe_quality or "normal"
+    local gproduct = g.products[product_name]
+
+    local function add_candidate(rname)
+        local base_grecipe = graph.get_or_create_recipe(g, rname, true)
+        if not base_grecipe then return end
+        local target_name = rname
+        if target_q ~= "normal" and not base_grecipe.virtual_type and not base_grecipe.is_product and gutils.has_item_ingredient(base_grecipe) then
+            target_name = rname .. "/@/" .. target_q
+        end
+        if not recipes[target_name] then
+            local grecipe = (target_name == rname) and base_grecipe or graph.get_or_create_recipe(g, target_name, true)
+            if grecipe then
+                recipes[target_name] = grecipe
+            end
+        end
+    end
+
+    if ptype and pname then
+        if action == 1 or action == 3 then
+            local filter_name = ptype == "item" and "has-ingredient-item" or "has-ingredient-fluid"
+            local list = prototypes.get_recipe_filtered { { filter = filter_name, elem_filters = { { filter = "name", name = pname } } } }
+            for rname in pairs(list) do
+                add_candidate(rname)
+            end
+        end
+        if action == 1 or action == 4 or action == 2 then
+            local filter_name = ptype == "item" and "has-product-item" or "has-product-fluid"
+            local list = prototypes.get_recipe_filtered { { filter = filter_name, elem_filters = { { filter = "name", name = pname } } } }
+            for rname in pairs(list) do
+                add_candidate(rname)
+            end
+        end
+        if graph.get_virtual_recipes_for_product then
+            local vrecipes = graph.get_virtual_recipes_for_product(g, product_name, action)
+            for rname, grecipe in pairs(vrecipes) do
+                recipes[rname] = grecipe
+            end
+        end
+        if gproduct then
+            for _, grecipe in pairs(gproduct.ingredient_of) do
+                if action == 1 or action == 3 then
+                    recipes[grecipe.name] = grecipe
+                end
+            end
+            for _, grecipe in pairs(gproduct.product_of) do
+                if action == 1 or action == 4 or action == 2 then
+                    recipes[grecipe.name] = grecipe
+                end
+            end
+        end
+    end
+    return recipes
+end
+
+---@param grecipe GRecipe
+---@param product_name string
+---@return boolean is_ingredient, boolean is_product
+local function recipe_has_product(grecipe, product_name)
+    local is_ing, is_prod = false, false
+    if grecipe.ingredients then
+        for _, i in pairs(grecipe.ingredients) do
+            if i.name == product_name then
+                is_ing = true
+                break
+            end
+        end
+    end
+    if grecipe.products then
+        for _, p in pairs(grecipe.products) do
+            if p.name == product_name then
+                is_prod = true
+                break
+            end
+        end
+    end
+    return is_ing, is_prod
+end
+
 ---@param options RecipeSelectionOptions
 ---@return table<string, GRecipe>?
 function load_initial_recipes(g, options)
@@ -68,15 +158,26 @@ function load_initial_recipes(g, options)
             end
         end
     elseif product and recipe then
-        if product.product_of[recipe.name] then
-            for name, i_recipe in pairs(product.ingredient_of) do
-                recipes[name] = i_recipe
+        local is_ing, is_prod = recipe_has_product(recipe, product.name)
+        if g.visibility == commons.visibility_all then
+            if is_prod or product.product_of[recipe.name] then
+                for name, i_recipe in pairs(product.ingredient_of) do
+                    recipes[name] = i_recipe
+                end
             end
-        end
-        if product.ingredient_of[recipe.name] then
-            for name, p_recipe in pairs(product.product_of) do
-                recipes[name] = p_recipe
+            if is_ing or product.ingredient_of[recipe.name] then
+                for name, p_recipe in pairs(product.product_of) do
+                    recipes[name] = p_recipe
+                end
             end
+        else
+            local action = 1
+            if is_ing and not is_prod then
+                action = 4
+            elseif is_prod and not is_ing then
+                action = 3
+            end
+            recipes = find_recipes_for_product(g, product.name, action)
         end
         recipes[recipe.name] = nil
         if g.show_only_researched then
@@ -87,13 +188,18 @@ function load_initial_recipes(g, options)
         local recipe_count = table_size(recipes)
         if recipe_count == 0 then return end
     elseif product and not recipe then
-        if not options.only_product then
-            for name, i_recipe in pairs(product.ingredient_of) do
-                recipes[name] = i_recipe
+        if g.visibility == commons.visibility_all then
+            if not options.only_product then
+                for name, i_recipe in pairs(product.ingredient_of) do
+                    recipes[name] = i_recipe
+                end
             end
-        end
-        for name, p_recipe in pairs(product.product_of) do
-            recipes[name] = p_recipe
+            for name, p_recipe in pairs(product.product_of) do
+                recipes[name] = p_recipe
+            end
+        else
+            local action = options.only_product and 4 or 1
+            recipes = find_recipes_for_product(g, product.name, action)
         end
         if g.show_only_researched then
             recipes = gutils.filter_enabled_recipe(recipes)
@@ -281,12 +387,61 @@ local function update_choose_filters(g, flow)
         end
     end
 
-    for name, grecipe in pairs(g.recipes) do
-        if grecipe.enabled and not grecipe.is_product and not grecipe.derived_from then
-            if g.show_hidden or not grecipe.hidden then
-                if prototypes.recipe[name] then
-                    collect_products(grecipe.ingredients)
-                    collect_products(grecipe.products)
+    if g.visibility == commons.visibility_all then
+        for name, grecipe in pairs(g.recipes) do
+            if grecipe.enabled and not grecipe.is_product and not grecipe.derived_from then
+                if g.show_hidden or not grecipe.hidden then
+                    if prototypes.recipe[name] then
+                        collect_products(grecipe.ingredients)
+                        collect_products(grecipe.products)
+                    end
+                end
+            end
+        end
+    else
+        local excluded_categories = g.excluded_categories or {}
+        local excluded_subgroups = g.excluded_subgroups or {}
+        for name, recipe in pairs(g.player.force.recipes) do
+            if recipe.enabled and not excluded_categories[recipe.categories[1]] and not excluded_subgroups[recipe.subgroup.name] then
+                if g.show_hidden or not recipe.hidden then
+                    if recipe.ingredients then
+                        for _, ing in pairs(recipe.ingredients) do
+                            local pname = ing.name
+                            if ing.type == "item" and not item_set[pname] then
+                                local proto = prototypes.item[pname]
+                                if proto and (g.show_hidden or not proto.hidden) then
+                                    item_set[pname] = true
+                                    table.insert(item_names, pname)
+                                end
+                            elseif ing.type == "fluid" and not fluid_set[pname] then
+                                local proto = prototypes.fluid[pname]
+                                if proto and (g.show_hidden or not proto.hidden) then
+                                    fluid_set[pname] = true
+                                    table.insert(fluid_names, pname)
+                                end
+                            end
+                        end
+                    end
+                    if recipe.products then
+                        for _, prod in pairs(recipe.products) do
+                            if prod.type ~= "research-progress" then
+                                local pname = prod.name
+                                if prod.type == "item" and not item_set[pname] then
+                                    local proto = prototypes.item[pname]
+                                    if proto and (g.show_hidden or not proto.hidden) then
+                                        item_set[pname] = true
+                                        table.insert(item_names, pname)
+                                    end
+                                elseif prod.type == "fluid" and not fluid_set[pname] then
+                                    local proto = prototypes.fluid[pname]
+                                    if proto and (g.show_hidden or not proto.hidden) then
+                                        fluid_set[pname] = true
+                                        table.insert(fluid_names, pname)
+                                    end
+                                end
+                            end
+                        end
+                    end
                 end
             end
         end
@@ -319,6 +474,8 @@ function recipe_selection.open(g, options)
     end
     g.rs_product = options.product
     g.rs_recipe = options.recipe
+    local init_quality = (options.product and string.match(options.product.name, "/=/([^/]+)$")) or g.default_recipe_quality or "normal"
+    tools.get_vars(player).rs_target_quality = init_quality
 
     recipe_selection.close(player_index)
 
@@ -439,6 +596,25 @@ function recipe_selection.open(g, options)
     local selector = search_text_flow.add { type = "drop-down", items = action_list, tooltip = tooltip_list, selected_index = action, name = np("action") }
     tools.set_name_handler(selector, np("action_in_list"))
 
+    if script.active_mods["quality"] then
+        local quality_items = {}
+        local quality_names = {}
+        local qselected = 1
+        local current_q = tools.get_vars(player).rs_target_quality or g.default_recipe_quality or "normal"
+        for _, q in pairs(prototypes.quality) do
+            if not q.hidden then
+                table.insert(quality_items, { "", "[img=quality." .. q.name .. "] ", q.localised_name })
+                table.insert(quality_names, q.name)
+                if q.name == current_q then
+                    qselected = #quality_items
+                end
+            end
+        end
+        local qselector = search_text_flow.add { type = "drop-down", items = quality_items, selected_index = qselected, name = np("quality") }
+        qselector.style.left_margin = 10
+        tools.set_name_handler(qselector, np("quality_in_list"), { quality_names = quality_names })
+    end
+
     b = search_text_flow.add { type = "button", tooltip = { np("select-all-tooltip") }, caption = { np("select-all") }, name = np("select-all") }
 
     local scroll = inner_frame.add { type = "scroll-pane", horizontal_scroll_policy = "always", vertical_scroll_policy = "always" }
@@ -490,15 +666,39 @@ local function do_search_text(player)
     local text = string.lower(textfield.text)
     if #text == 0 then return end
 
-    for name, recipe in pairs(g.recipes) do
-        local translation = dic[name]
-        if not translation then
-            translation = gutils.get_product_name(player, name)
+    if g.visibility == commons.visibility_all then
+        for name, recipe in pairs(g.recipes) do
+            local translation = dic[name]
+            if not translation then
+                translation = gutils.get_product_name(player, name)
+            end
+            if translation then
+                translation = string.lower(translation)
+                if string.find(translation, text) then
+                    recipes[name] = recipe
+                end
+            end
         end
-        if translation then
-            translation = string.lower(translation)
-            if string.find(translation, text) then
-                recipes[name] = recipe
+    else
+        local excluded_categories = g.excluded_categories or {}
+        local excluded_subgroups = g.excluded_subgroups or {}
+        local target_q = tools.get_vars(player).rs_target_quality or g.default_recipe_quality or "normal"
+        for name, recipe in pairs(player.force.recipes) do
+            if not excluded_categories[recipe.categories[1]] and not excluded_subgroups[recipe.subgroup.name] then
+                local translation = dic[name]
+                if translation and string.find(string.lower(translation), text) then
+                    local base_grecipe = graph.get_or_create_recipe(g, name, true)
+                    if base_grecipe then
+                        local target_name = name
+                        if target_q ~= "normal" and not base_grecipe.virtual_type and not base_grecipe.is_product and gutils.has_item_ingredient(base_grecipe) then
+                            target_name = name .. "/@/" .. target_q
+                        end
+                        local grecipe = (target_name == name) and base_grecipe or graph.get_or_create_recipe(g, target_name, true)
+                        if grecipe then
+                            recipes[target_name] = grecipe
+                        end
+                    end
+                end
             end
         end
     end
@@ -546,10 +746,13 @@ tools.on_named_event(np("product_button"), defines.events.on_gui_click,
             local recipe_name = element.tags.recipe_name
             local g = gutils.get_graph(player)
             if g then
+                local gproduct = g.products[product_name] or graph.get_or_create_product(g, product_name, false)
+                local displayed = tools.get_vars(player).rs_displayed_recipes
+                local grecipe = g.recipes[recipe_name] or (displayed and displayed[recipe_name])
                 if not (e.button ~= defines.mouse_button_type.left or e.shift or e.control or e.alt) then
-                    recipe_selection.open(g, { product = g.products[product_name], recipe = g.recipes[recipe_name] })
+                    recipe_selection.open(g, { product = gproduct, recipe = grecipe })
                 elseif not (e.button ~= defines.mouse_button_type.right or e.shift or e.control or e.alt) then
-                    recipe_selection.open(g, { product = g.products[product_name], action = action_used_in_recipe })
+                    recipe_selection.open(g, { product = gproduct, action = action_used_in_recipe })
                 elseif not (e.button ~= defines.mouse_button_type.left or e.shift or not e.control or e.alt) then
                     local signal = tools.id_to_signal(product_name)
                     if signal and signal.type == "item" then
@@ -581,6 +784,15 @@ local function set_recipes_to_selection(player, selected_recipe_name)
                 cb.state = true
             end
             local grecipe = g.recipes[name]
+            if not grecipe and cb.state then
+                grecipe = graph.get_or_create_recipe(g, name)
+                local displayed = tools.get_vars(player).rs_displayed_recipes
+                local disp = displayed and displayed[name]
+                if grecipe and disp then
+                    grecipe.i_temperatures = disp.i_temperatures
+                    grecipe.p_temperatures = disp.p_temperatures
+                end
+            end
             if grecipe then
                 if cb.state then
                     if grecipe.use_temperature then
@@ -590,6 +802,23 @@ local function set_recipes_to_selection(player, selected_recipe_name)
                     end
                     g.selection[name] = grecipe
                     recipes[name] = grecipe
+                    local target_quality = tools.get_vars(player).rs_target_quality or g.default_recipe_quality or "normal"
+                    if not grecipe.virtual_type and not grecipe.is_product and gutils.has_item_ingredient(grecipe) then
+                        local current_q = (grecipe.production_config and grecipe.production_config.recipe_quality)
+                            or (grecipe.machine and grecipe.machine.recipe_quality)
+                            or g.default_recipe_quality
+                            or "normal"
+                        if current_q ~= target_quality then
+                            if not grecipe.production_config then
+                                grecipe.production_config = machinedb.get_default_config(g, grecipe.name, {})
+                            end
+                            if grecipe.production_config then
+                                grecipe.production_config.recipe_quality = target_quality
+                                local machine = production.compute_machine(g, grecipe, grecipe.production_config)
+                                gutils.sync_recipe_quality_products(g, grecipe, machine)
+                            end
+                        end
+                    end
                     if not grecipe.visible then
                         not_visible[name] = grecipe
                     end
@@ -681,14 +910,20 @@ function recipe_selection.display_recipes(player, recipes, recipe_table)
     local player_index = player.index
     ---@cast player_index integer
     local g = gutils.get_graph(player)
+    local vars = tools.get_vars(player)
+    local displayed = {}
+    vars.rs_displayed_recipes = displayed
 
     ---@type {grecipe:GRecipe, recipe:LuaRecipePrototype?, localized:string}[]
     local sorted_list = {}
     for _, grecipe in pairs(recipes) do
         local recipe = gutils.get_recipe_prototype(grecipe.name)
-        if recipe and (not recipe.hidden) or g.show_hidden then
+        if (recipe and (not recipe.hidden)) or g.show_hidden or grecipe.virtual_type or grecipe.is_product then
+            displayed[grecipe.name] = grecipe
             if recipe then
-                table.insert(sorted_list, { grecipe = grecipe, recipe = recipe, localised = translations.get_recipe_name(player_index, grecipe.name) })
+                local localised = grecipe.virtual_type and gutils.get_recipe_name(player, grecipe)
+                    or translations.get_recipe_name(player_index, grecipe.name)
+                table.insert(sorted_list, { grecipe = grecipe, recipe = recipe, localised = localised })
             else
                 table.insert(sorted_list, { grecipe = grecipe, localised = gutils.get_recipe_name(player, grecipe) })
             end
@@ -705,10 +940,30 @@ function recipe_selection.display_recipes(player, recipes, recipe_table)
         local recipe_col1 = recipe_table.add { type = "flow", direction = "horizontal" }
         local recipe_name = recipe_element.grecipe.name
         recipe_col1.tags = { recipe_name = recipe_name }
-        local state = g.selection[recipe_name] ~= nil
 
         local recipe = recipe_element.recipe
         local grecipe = recipe_element.grecipe
+        local target_quality = tools.get_vars(player).rs_target_quality or g.default_recipe_quality or "normal"
+        local state = false
+        if g.selection[recipe_name] then
+            local grecipe_q = (grecipe.production_config and grecipe.production_config.recipe_quality)
+                or (grecipe.machine and grecipe.machine.recipe_quality)
+                or g.default_recipe_quality
+                or "normal"
+            if not gutils.has_item_ingredient(grecipe) then
+                grecipe_q = "normal"
+            end
+            state = (grecipe_q == target_quality)
+        end
+
+        local cb = recipe_col1.add {
+            type = "checkbox",
+            state = state,
+            name = cb_name,
+            tags = { recipe_name = recipe_name }
+        }
+        cb.style.top_margin = 8
+        cb.style.right_margin = 4
 
         local b = recipe_col1.add {
             type = "sprite-button",
@@ -823,8 +1078,17 @@ function recipe_selection.display_recipes(player, recipes, recipe_table)
             local has_machine = #machines > 0
             local is_authorized = gutils.is_authorized_on_surface(recipe, current_surface)
 
-            local b_recipe = recipe_col1.add { type = "choose-elem-button", elem_type = "recipe", recipe = gutils.get_recipe_base_name(recipe_name) }
-            if not is_authorized or not has_machine then
+            local b_recipe
+            if grecipe.virtual_type then
+                if grecipe.products and #grecipe.products > 0 then
+                    b_recipe = gutils.create_product_button(recipe_col1, grecipe.products[1].name)
+                else
+                    b_recipe = recipe_col1.add { type = "sprite-button", sprite = prefix .. "_recipe-symbol" }
+                end
+            else
+                b_recipe = recipe_col1.add { type = "choose-elem-button", elem_type = "recipe", recipe = gutils.get_recipe_base_name(recipe_name) }
+            end
+            if not is_authorized or (not has_machine and grecipe.virtual_type ~= "spoilage") then
                 b_recipe.style = commons.buttons.red
             else
                 b_recipe.style = recipe_button_style
@@ -833,10 +1097,13 @@ function recipe_selection.display_recipes(player, recipes, recipe_table)
             b_recipe.style.size = general_button_size
             tools.set_name_handler(b_recipe, np("recipe"), { recipe_name = recipe_name })
 
-            local technologies = prototypes.get_technology_filtered({ {
-                filter = "unlocks-recipe",
-                recipe = gutils.get_recipe_base_name(recipe_name)
-            } })
+            local technologies = {}
+            if not grecipe.virtual_type then
+                technologies = prototypes.get_technology_filtered({ {
+                    filter = "unlocks-recipe",
+                    recipe = gutils.get_recipe_base_name(recipe_name)
+                } })
+            end
             if #technologies > 0 then
                 for _, tech in pairs(technologies) do
                     local b_tech = recipe_col1.add { type = "choose-elem-button", elem_type = "technology", technology = tech.name }
@@ -868,19 +1135,24 @@ function recipe_selection.display_recipes(player, recipes, recipe_table)
                 tools.set_name_handler(b_machine, np("machine"), { recipe_name = recipe_name })
             end
 
-            local cb = recipe_col1.add {
-                type = "checkbox",
-                state = state,
-                name = cb_name,
+            cb.tooltip = tooltip
+            local lbl = recipe_col1.add {
+                type = "label",
                 tooltip = tooltip,
                 caption = recipe_element.grecipe.enabled and recipe_element.localised
                     or ("[color=orange]" .. recipe_element.localised .. "[/color]"),
-                tags = { recipe_name = recipe_name }
             }
-            cb.style.top_margin = 6
-            cb.style.minimal_width = 100
+            lbl.style.top_margin = 6
+            lbl.style.minimal_width = 100
+            local left_margin = 0
             if #technologies == 0 then
-                cb.style.left_margin = general_button_size + 4
+                left_margin = left_margin + general_button_size + 4
+            end
+            if not has_machine then
+                left_margin = left_margin + general_button_size + 4
+            end
+            if left_margin > 0 then
+                lbl.style.left_margin = left_margin
             end
             recipe_col1.tooltip = tooltip
 
@@ -924,8 +1196,8 @@ function recipe_selection.display_recipes(player, recipes, recipe_table)
 
                 for i_ingredient, i in pairs(recipe.ingredients) do
                     if i.minimum_temperature and i.maximum_temperature then
-                        local gproduct = g.products[i.type .. "/" .. i.name]
-                        if gproduct and gproduct.temperatures then
+                        local temps = gutils.get_fluid_temperatures(i.name)
+                        if temps then
                             local idx = tostring(i_ingredient)
                             local labels = { { np("temperature_default") } }
                             local values = { commons.default_temperature }
@@ -936,7 +1208,7 @@ function recipe_selection.display_recipes(player, recipes, recipe_table)
                             if tcurrent == commons.default_temperature then
                                 icurrent = 1
                             end
-                            for t, _ in pairs(gproduct.temperatures) do
+                            for t, _ in pairs(temps) do
                                 if t >= i.minimum_temperature and t <= i.maximum_temperature then
                                     table.insert(values, t)
                                     table.insert(labels, { np("temperature_value"), tostring(t) })
@@ -959,8 +1231,8 @@ function recipe_selection.display_recipes(player, recipes, recipe_table)
 
                 for i_product, p in pairs(recipe.products) do
                     if p.temperature then
-                        local gproduct = g.products[p.type .. "/" .. p.name]
-                        if gproduct and gproduct.temperatures then
+                        local temps = gutils.get_fluid_temperatures(p.name)
+                        if temps then
                             local idx = tostring(i_product)
                             local values = { commons.default_temperature }
                             local labels = { { np("temperature_default") } }
@@ -971,7 +1243,7 @@ function recipe_selection.display_recipes(player, recipes, recipe_table)
                             if tcurrent == commons.default_temperature then
                                 icurrent = 1
                             end
-                            for t, _ in pairs(gproduct.temperatures) do
+                            for t, _ in pairs(temps) do
                                 if t <= tdefault then
                                     table.insert(values, t)
                                     table.insert(labels, { np("temperature_value"), tostring(t) })
@@ -1003,12 +1275,11 @@ function recipe_selection.display_recipes(player, recipes, recipe_table)
             local b = gutils.create_product_button(recipe_col1, recipe_name)
             b.style.size = general_button_size
 
-            recipe_col1.add {
-                type = "checkbox",
-                state = state,
+            local lbl = recipe_col1.add {
+                type = "label",
                 caption = recipe_element.localised,
-                name = cb_name
             }
+            lbl.style.top_margin = 6
             recipe_table.add { type = "label", caption = "" }
         end
     end
@@ -1023,10 +1294,11 @@ function recipe_selection.update_recipes(player)
     local recipe_table = tools.get_child(frame, "recipe_table")
     if not recipe_table then return end
 
+    local displayed = tools.get_vars(player).rs_displayed_recipes or {}
     local recipes = {}
     for _, line in pairs(recipe_table.children) do
         local recipe_name = line.tags.recipe_name --[[@as string]]
-        local grecipe = g.recipes[recipe_name]
+        local grecipe = g.recipes[recipe_name] or displayed[recipe_name]
         if grecipe then
             recipes[recipe_name] = grecipe
         end
@@ -1095,8 +1367,12 @@ tools.on_named_event(np("choose_recipe"), defines.events.on_gui_elem_changed,
             return
         end
         local g = gutils.get_graph(player)
-        local grecipe = g.recipes[name]
-        recipe_selection.show_recipes(player, { grecipe })
+        local grecipe = graph.get_or_create_recipe(g, name, true)
+        if grecipe then
+            recipe_selection.show_recipes(player, { grecipe })
+        else
+            recipe_selection.show_recipes(player, {})
+        end
     end)
 
 ---@param player LuaPlayer
@@ -1119,75 +1395,97 @@ function recipe_selection.process_query(player, product_name, action)
 
     local frame = player.gui.screen[recipe_selection_frame_name]
     if not frame then
-        recipe_selection.open(g, { product = g.products[product_name] })
+        local gproduct = g.products[product_name] or { name = product_name, ingredient_of = {}, product_of = {} }
+        recipe_selection.open(g, { product = gproduct })
         return
     end
     local recipes = {}
 
-    local gproduct = g.products[product_name]
-    if gproduct then
-        if action == 1 then
-            for _, grecipe in pairs(gproduct.ingredient_of) do
-                recipes[grecipe.name] = grecipe
-            end
-            for _, grecipe in pairs(gproduct.product_of) do
-                recipes[grecipe.name] = grecipe
-            end
-        elseif action == 2 then
-            local target_products = { [product_name] = gproduct }
-            local found_products = gutils.get_output_products(g)
-            while (true) do
-                local _, product = next(target_products)
-                if not product then break end
-
-                local frecipe
-                for _, recipe in pairs(product.product_of) do
-                    if not recipe.is_product then
-                        frecipe = recipe
-                        break
-                    end
-                end
-
-                if not frecipe then
-                    found_products[product.name] = product
-                    target_products[product.name] = nil
-                    goto skip
-                end
-
-                ---@cast frecipe -nil
-                if frecipe.is_product then
-                    goto skip
-                end
-
-                recipes[frecipe.name] = frecipe
-                for _, p in pairs(frecipe.products) do
-                    found_products[p.name] = p
-                    target_products[p.name] = nil
-                end
-
-                for _, i in pairs(frecipe.ingredients) do
-                    if not found_products[i.name] then
-                        target_products[i.name] = i
-                    end
-                end
-
-                ::skip::
-            end
-        elseif action == 3 then
-            recipes = gproduct.ingredient_of
-        elseif action == 4 then
-            recipes = gproduct.product_of
-        elseif action == 5 then
-            for _, grecipe in pairs(gproduct.ingredient_of) do
-                if g.selection[grecipe.name] then
+    if g.visibility == commons.visibility_all then
+        local gproduct = g.products[product_name]
+        if gproduct then
+            if action == 1 then
+                for _, grecipe in pairs(gproduct.ingredient_of) do
                     recipes[grecipe.name] = grecipe
                 end
-            end
-            for _, grecipe in pairs(gproduct.product_of) do
-                if g.selection[grecipe.name] then
+                for _, grecipe in pairs(gproduct.product_of) do
                     recipes[grecipe.name] = grecipe
                 end
+            elseif action == 2 then
+                local target_products = { [product_name] = gproduct }
+                local found_products = gutils.get_output_products(g)
+                while (true) do
+                    local _, product = next(target_products)
+                    if not product then break end
+
+                    local frecipe
+                    for _, recipe in pairs(product.product_of) do
+                        if not recipe.is_product then
+                            frecipe = recipe
+                            break
+                        end
+                    end
+
+                    if not frecipe then
+                        found_products[product.name] = product
+                        target_products[product.name] = nil
+                        goto skip
+                    end
+
+                    ---@cast frecipe -nil
+                    if frecipe.is_product then
+                        goto skip
+                    end
+
+                    recipes[frecipe.name] = frecipe
+                    for _, p in pairs(frecipe.products) do
+                        found_products[p.name] = p
+                        target_products[p.name] = nil
+                    end
+
+                    for _, i in pairs(frecipe.ingredients) do
+                        if not found_products[i.name] then
+                            target_products[i.name] = i
+                        end
+                    end
+
+                    ::skip::
+                end
+            elseif action == 3 then
+                recipes = gproduct.ingredient_of
+            elseif action == 4 then
+                recipes = gproduct.product_of
+            elseif action == 5 then
+                for _, grecipe in pairs(gproduct.ingredient_of) do
+                    if g.selection[grecipe.name] then
+                        recipes[grecipe.name] = grecipe
+                    end
+                end
+                for _, grecipe in pairs(gproduct.product_of) do
+                    if g.selection[grecipe.name] then
+                        recipes[grecipe.name] = grecipe
+                    end
+                end
             end
+        end
+    else
+        local gproduct = g.products[product_name]
+
+        if action == 5 then
+            if gproduct then
+                for _, grecipe in pairs(gproduct.ingredient_of) do
+                    if g.selection[grecipe.name] then
+                        recipes[grecipe.name] = grecipe
+                    end
+                end
+                for _, grecipe in pairs(gproduct.product_of) do
+                    if g.selection[grecipe.name] then
+                        recipes[grecipe.name] = grecipe
+                    end
+                end
+            end
+        else
+            recipes = find_recipes_for_product(g, product_name, action or 1)
         end
     end
     if g.show_only_researched then
@@ -1258,11 +1556,27 @@ tools.on_gui_click(np("select-all"),
             local name = line.tags.recipe_name --[[@as string]]
             local cb = line[cb_name]
             if name and cb then
-                local grecipe = g.recipes[name]
-                g.selection[name] = grecipe
-                cb.state = true
-                if g.visibility == commons.visibility_layers then
-                    grecipe.layer = g.current_layer
+                local grecipe = graph.get_or_create_recipe(g, name)
+                if grecipe then
+                    local was_selected = g.selection[name] ~= nil
+                    g.selection[name] = grecipe
+                    cb.state = true
+                    if not was_selected then
+                        local target_quality = tools.get_vars(player).rs_target_quality
+                        if target_quality and target_quality ~= "normal" and not grecipe.virtual_type and not grecipe.is_product and gutils.has_item_ingredient(grecipe) then
+                            if not grecipe.production_config then
+                                grecipe.production_config = machinedb.get_default_config(g, grecipe.name, {})
+                            end
+                            if grecipe.production_config then
+                                grecipe.production_config.recipe_quality = target_quality
+                                local machine = production.compute_machine(g, grecipe, grecipe.production_config)
+                                gutils.sync_recipe_quality_products(g, grecipe, machine)
+                            end
+                        end
+                    end
+                    if g.visibility == commons.visibility_layers then
+                        grecipe.layer = g.current_layer
+                    end
                 end
             end
         end
@@ -1285,6 +1599,10 @@ function recipe_selection.get_product_name(player)
     local name
     if item then
         name = "item/" .. item
+        local tq = tools.get_vars(player).rs_target_quality
+        if tq and tq ~= "normal" then
+            name = name .. "/=/" .. tq
+        end
     elseif fluid then
         name = "fluid/" .. fluid
     end
@@ -1314,6 +1632,29 @@ tools.on_named_event(np("action_in_list"), defines.events.on_gui_selection_state
         recipe_selection.refresh(player)
     end)
 
+tools.on_named_event(np("quality_in_list"), defines.events.on_gui_selection_state_changed,
+    ---@param e EventData.on_gui_selection_state_changed
+    function(e)
+        if not e.element.valid then return end
+        local player = game.players[e.player_index]
+        local quality_names = e.element.tags.quality_names --[[@as string[]?]]
+        if quality_names then
+            tools.get_vars(player).rs_target_quality = quality_names[e.element.selected_index]
+        end
+        local product_name = recipe_selection.get_product_name(player)
+        if product_name then
+            recipe_selection.refresh(player)
+        else
+            local frame = player.gui.screen[recipe_selection_frame_name]
+            local textfield = frame and tools.get_child(frame, np("search_field"))
+            if textfield and #textfield.text > 0 then
+                do_search_text(player)
+            else
+                recipe_selection.update_recipes(player)
+            end
+        end
+    end)
+
 tools.on_named_event(np("recipe"), defines.events.on_gui_click,
     ---@param e EventData.on_gui_click
     function(e)
@@ -1324,7 +1665,8 @@ tools.on_named_event(np("recipe"), defines.events.on_gui_click,
         local g = gutils.get_graph(player)
         if g and g.surface == player.surface then
             if not (e.shift or e.control or e.alt) then
-                local grecipe = g.recipes[recipe_name]
+                local grecipe = g.recipes[recipe_name] or (tools.get_vars(player).rs_displayed_recipes and tools.get_vars(player).rs_displayed_recipes[recipe_name])
+                if not grecipe then return end
                 if not grecipe.visible then
                     if not g.layout_on_selection then
                         gutils.set_cursor_stack(player, recipe_name)
@@ -1534,7 +1876,7 @@ tools.on_named_event(np("temperature_in"), defines.events.on_gui_selection_state
         local tags = element.tags
         local g = gutils.get_graph(player)
         local recipe_name = tags.recipe
-        local grecipe = g.recipes[recipe_name]
+        local grecipe = g.recipes[recipe_name] or (tools.get_vars(player).rs_displayed_recipes and tools.get_vars(player).rs_displayed_recipes[recipe_name])
         if not grecipe then return end
 
         local ingredient = tags.ingredient
@@ -1557,7 +1899,7 @@ tools.on_named_event(np("temperature_out"), defines.events.on_gui_selection_stat
         local tags = element.tags
         local g = gutils.get_graph(player)
         local recipe_name = tags.recipe
-        local grecipe = g.recipes[recipe_name]
+        local grecipe = g.recipes[recipe_name] or (tools.get_vars(player).rs_displayed_recipes and tools.get_vars(player).rs_displayed_recipes[recipe_name])
         if not grecipe then return end
 
         local product = tags.product

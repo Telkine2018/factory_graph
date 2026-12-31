@@ -2,6 +2,7 @@ local commons = require("scripts.commons")
 local tools = require("scripts.tools")
 local translations = require("scripts.translations")
 local gutils = require("scripts.gutils")
+local virtual_recipes = require("scripts.virtual_recipes")
 
 ---@class MachineInfo
 ---@field name string
@@ -59,12 +60,22 @@ function machinedb.get_machine(machine)
             end
         end
     end
+    local speed = 1
+    if machine.type == "offshore-pump" then
+        speed = machine.get_pumping_speed("normal") * 60
+    elseif machine.type == "mining-drill" then
+        speed = machine.mining_speed or 1
+    elseif machine.type == "agricultural-tower" then
+        speed = 47
+    elseif machine.get_crafting_speed then
+        speed = machine.get_crafting_speed("normal")
+    end
     existing = {
         name = machine.name,
         categories = {},
         allowed_effects = machine.allowed_effects,
-        module_inventory_size = machine.module_inventory_size,
-        crafting_speed = machine.get_crafting_speed("normal"),
+        module_inventory_size = machine.module_inventory_size or 0,
+        crafting_speed = speed,
         ingredient_count = machine.ingredient_count or 1000,
         max_item_product_count = machine.max_item_product_count or 1000,
         fluid_input = fluid_input,
@@ -120,11 +131,12 @@ end
 function machinedb.is_machine_enabled(force, machine_name)
     local entity = prototypes.entity[machine_name]
     if entity.hidden then return false end
-    if entity.items_to_place_this then
+    if entity.items_to_place_this and entity.items_to_place_this[1] then
         local item = entity.items_to_place_this[1]
+        local item_name = type(item) == "table" and item.name or item
         local machine_recipes = prototypes.get_recipe_filtered {
             { filter = "has-product-item",
-                elem_filters = { { filter = "name", name = item } } } }
+                elem_filters = { { filter = "name", name = item_name } } } }
         for _, mr in pairs(machine_recipes) do
             if not mr.hidden and force.recipes[mr.name].enabled then
                 return true
@@ -152,18 +164,35 @@ function machinedb.get_default_config(g, recipe_name, enabled_cache)
     machinedb.initialize()
     local machines = {}
     local machine_set = {}
-    for _, category in pairs(recipe.categories) do
-        local machines_2 = category_to_machines[category]
-        if machines_2 then
-            for _, m_machine in pairs(machines_2) do
-                if not machine_set[m_machine.name] then
-                    machine_set[m_machine.name] = true
-                    table.insert(machines, m_machine)
+    if type(recipe) == "table" and recipe.virtual_type then
+        if recipe.virtual_type == "spoilage" then
+            return {
+                machine_modules = {},
+                beacon_count = 0
+            }
+        end
+        for _, entity in pairs(virtual_recipes.get_machines_for_def(recipe)) do
+            local info = machinedb.get_machine(entity)
+            if not machine_set[info.name] then
+                machine_set[info.name] = true
+                table.insert(machines, info)
+            end
+        end
+    else
+        for _, category in pairs(recipe.categories) do
+            local machines_2 = category_to_machines[category]
+            if machines_2 then
+                for _, m_machine in pairs(machines_2) do
+                    if not machine_set[m_machine.name] then
+                        machine_set[m_machine.name] = true
+                        table.insert(machines, m_machine)
+                    end
                 end
             end
         end
     end
 
+    local had_machines = machines and table_size(machines) > 0
     machines = gutils.filter_machines_by_surface(g.player, machines)
 
     local preferred_machines       = g.preferred_machines
@@ -171,6 +200,9 @@ function machinedb.get_default_config(g, recipe_name, enabled_cache)
     local preferred_beacon_modules = g.preferred_beacon_modules
 
     if not machines or table_size(machines) == 0 then
+        if had_machines then
+            return nil, commons.production_failures.no_machine_on_surface
+        end
         return nil
     end
 
@@ -303,6 +335,7 @@ function machinedb.get_default_config(g, recipe_name, enabled_cache)
         end
 
         local allowed_effects = found_machine.allowed_effects
+        if not allowed_effects then goto skip end
         if effects.productivity and not allowed_effects.productivity then goto skip end
         if effects.speed and not allowed_effects.speed then goto skip end
         if effects.consumption and not allowed_effects.consumption then goto skip end
@@ -337,6 +370,7 @@ function machinedb.get_default_config(g, recipe_name, enabled_cache)
             end
 
             local allowed_effects = found_machine.allowed_effects
+            if not allowed_effects then goto skip end
             if effects.productivity and not allowed_effects.productivity then goto skip end
             if effects.speed and not allowed_effects.speed then goto skip end
             if effects.consumption and not allowed_effects.consumption then goto skip end
@@ -450,7 +484,12 @@ function machinedb.get_machines_for_recipe(recipe_name)
         end
     end
 
-    if recipe.categories and #recipe.categories > 0 then
+    if type(recipe) == "table" and recipe.virtual_type then
+        local entities = virtual_recipes.get_machines_for_def(recipe)
+        for _, entity in pairs(entities) do
+            add_machine(machinedb.get_machine(entity))
+        end
+    elseif recipe.categories and #recipe.categories > 0 then
         for _, acategory in pairs(recipe.categories) do
             local amachines = machinedb.category_to_machines[acategory]
             if amachines then

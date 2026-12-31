@@ -12,6 +12,7 @@ local graph = require("scripts.graph")
 local drawing = require("scripts.drawing")
 local command = require("scripts.command")
 local machinedb = require("scripts.machinedb")
+local production = require("scripts.production")
 local product_panel = require("scripts.product_panel")
 local saving = require("scripts.saving")
 local recipe_selection = require("scripts.recipe_selection")
@@ -124,21 +125,73 @@ local function switch_surface(player, recipe_name)
     end
 end
 
+---@param entity LuaEntity
+---@return string?
+local function get_entity_recipe_name(entity)
+    if not entity or not entity.valid then return nil end
+    local etype = entity.type
+    if etype == "assembling-machine" or etype == "furnace" then
+        local recipe = entity.get_recipe()
+        if not recipe and etype == "furnace" then
+            recipe = entity.previous_recipe and entity.previous_recipe.name
+        end
+        return recipe and recipe.name
+    elseif etype == "offshore-pump" then
+        local fluid_name
+        if entity.fluidbox and #entity.fluidbox > 0 and entity.fluidbox[1] then
+            fluid_name = entity.fluidbox[1].name
+        elseif entity.prototype.fluidbox_prototypes then
+            for _, fb in pairs(entity.prototype.fluidbox_prototypes) do
+                if fb.filter then
+                    fluid_name = fb.filter.name
+                    break
+                end
+            end
+        end
+        return "offshore-pump/" .. (fluid_name or "water")
+    elseif etype == "mining-drill" then
+        local target = entity.mining_target
+        if target and target.valid then
+            local minable = target.prototype.mineable_properties
+            local is_fluid = false
+            if minable and minable.products then
+                for _, p in pairs(minable.products) do
+                    if p.type == "fluid" then
+                        is_fluid = true
+                        break
+                    end
+                end
+            end
+            return (is_fluid and "pumpjack/" or "mining/") .. target.name
+        end
+    elseif etype == "agricultural-tower" then
+        local inv = entity.get_inventory(defines.inventory.assembling_machine_input)
+        if inv then
+            for i = 1, #inv do
+                local stack = inv[i]
+                if stack and stack.valid_for_read and stack.prototype.plant_result then
+                    return "agriculture/" .. stack.prototype.plant_result.name
+                end
+            end
+        end
+        local plants = entity.surface.find_entities_filtered {
+            position = entity.position,
+            radius = 12,
+            type = "plant",
+            limit = 1
+        }
+        if plants and #plants > 0 then
+            return "agriculture/" .. plants[1].name
+        end
+    end
+    return nil
+end
+
 ---@param e EventData.on_lua_shortcut
 local function on_switch_surface_by_key(e)
     local player = game.players[e.player_index]
     local selected = player.selected
-    local recipe
-    if selected then
-        local type = selected.type
-        if type == "assembling-machine" or type == "furnace" then
-            recipe = selected.get_recipe()
-            if not recipe and type == "furnace" then
-                recipe = selected.previous_recipe and selected.previous_recipe.name
-            end
-        end
-    end
-    local recipe_name = recipe and recipe.name
+    local recipe_name = selected and get_entity_recipe_name(selected)
 
     switch_surface(player, recipe_name)
 end
@@ -417,8 +470,21 @@ tools.on_event(defines.events.on_player_changed_surface,
         end
 
         if string.find(to_surface.name, commons.surface_prefix_filter) then
-            if vars.extern then
-                vars.extern.in_graph = true
+            if not vars.extern then
+                vars.extern = {}
+            end
+            vars.extern.in_graph = true
+            if not string.find(from_surface.name, commons.surface_prefix_filter) then
+                vars.extern.surface = from_surface
+            end
+            local real_surface = vars.extern.surface
+            if vars.last_real_surface ~= real_surface then
+                vars.last_real_surface = real_surface
+                gutils.reset_scanned_recipes(player)
+                if vars.graph and vars.filter_machines_by_surface then
+                    production.compute_matrix(vars.graph)
+                    tools.fire_user_event(commons.production_compute_event, { g = vars.graph, structure_change = true })
+                end
             end
 
             ---@type Graph?
@@ -465,11 +531,10 @@ function main.create_graph(player, surface)
         g = graph.new(surface)
         g.player = player
         vars.graph = g
-        main.reload_recipe(g)
-        if g.visibility == commons.visibility_selection then
-            for _, grecipe in pairs(g.recipes) do
-                grecipe.visible = nil
-            end
+        g.excluded_categories = excluded_categories
+        g.excluded_subgroups = barreling_subgroups
+        if g.visibility == commons.visibility_all then
+            main.reload_recipe(g)
         end
         graph.do_layout(g)
         graph.create_recipe_objects(g)
@@ -677,6 +742,12 @@ tools.on_configuration_changed(
                             end
                         end
                     end
+                    if helpers.compare_versions(data.mod_changes.factory_graph.old_version, "2.2.0") < 0 then
+                        -- Prune unused cached recipes and products in non-visibility_all mode
+                        if g.visibility ~= commons.visibility_all then
+                            graph.update_recipes(g, player.force.recipes, excluded_categories, barreling_subgroups)
+                        end
+                    end
                 end
                 graph.deferred_update(player, { selection_changed = true, do_layout = need_refresh })
 
@@ -841,6 +912,12 @@ local function build_production_config(entity)
         machine_modules = get_entity_modules(entity),
         beacon_count = 0
     }
+    if entity.type == "assembling-machine" then
+        local _, rquality = entity.get_recipe()
+        if rquality then
+            config.recipe_quality = rquality.name
+        end
+    end
 
     local effect_receiver = entity.prototype.effect_receiver
     if effect_receiver and effect_receiver.uses_beacon_effects ~= false then
@@ -902,15 +979,12 @@ local function import_entities(e, clear)
     end
     for _, entity in pairs(e.entities) do
         ---@cast entity LuaEntity
-        if entity.valid and (entity.type == "assembling-machine" or entity.type == "furnace") then
-            local recipe = entity.get_recipe()
-            if not recipe and entity.type == "furnace" then
-                recipe = entity.previous_recipe and entity.previous_recipe.name
-            end
-            if recipe then
-                local grecipe = g.recipes[recipe.name]
-                if grecipe and not g.selection[recipe.name] then
-                    g.selection[recipe.name] = grecipe
+        if entity.valid then
+            local recipe_name = get_entity_recipe_name(entity)
+            if recipe_name then
+                local grecipe = graph.get_or_create_recipe(g, recipe_name)
+                if grecipe and not g.selection[recipe_name] then
+                    g.selection[recipe_name] = grecipe
                     grecipe.production_config = build_production_config(entity)
                 end
             end

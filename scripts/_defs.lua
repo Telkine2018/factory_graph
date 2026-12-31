@@ -101,6 +101,7 @@ local tools = require("scripts.tools")
 ---@field derived boolean?
 ---@field temperature number?
 ---@field derived_from GProduct?
+---@field quality string?
 
 ---@class GRecipe : GElement, GRecipeConfig, GSortNode
 ---@field ingredients  GProduct[]
@@ -122,6 +123,12 @@ local tools = require("scripts.tools")
 ---@field i_temperatures {[string]:number}?         @ {ingredient name}@{ingredient index}
 ---@field p_temperatures {[string]:number}?
 ---@field derived_from GRecipe
+---@field virtual_type string?          @ "offshore-pump" | "mining" | "pumpjack" | "agriculture" | "spoilage"
+---@field virtual_entity string?        @ entity, resource, plant, or item name for virtual recipe
+---@field virtual_fluid string?         @ optional required fluid for mining drill
+---@field recipe_quality string?        @ target quality for quality recipe
+---@field quality_percent number?       @ quality probability (0..1) for quality recipe
+---@field quality_from GRecipe?         @ base recipe for quality recipe
 
 ---@class GSortNode
 ---@field sort_level integer?

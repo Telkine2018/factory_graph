@@ -16,19 +16,35 @@ local function add_recipes(player_index, remoteConfig)
 
     main.enter(player)
 
-    if not remoteConfig.recipes then
+    if not remoteConfig or not remoteConfig.recipes then
         return
     end
 
     local g = gutils.get_graph(player)
-    for name, recipe in pairs(remoteConfig.recipes) do
-        local grecipe = g.recipes[name]
+    if not g then return end
+
+    if g.visibility == commons.visibility_all then
+        g.visibility = commons.visibility_selection
+        if graph.update_command_display then
+            graph.update_command_display(player)
+        end
+    end
+
+    if remoteConfig.clear ~= false then
+        gutils.clear(g)
+        g.selection = {}
+        saving.clear_current(player)
+    end
+
+    for name, _ in pairs(remoteConfig.recipes) do
+        local grecipe = graph.get_or_create_recipe(g, name)
         if grecipe then
-            g.selection[name] = grecipe
+            gutils.select_current_recipe(g, grecipe)
         end
     end
     graph.refresh(player)
     gutils.fire_selection_change(g)
+    gutils.recenter(g)
 end
 
 ---@param player_index integer

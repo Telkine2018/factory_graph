@@ -801,18 +801,22 @@ local function create_product_line(container, machine, manual_mode, color_values
         type = "choose-elem-button",
         elem_type = "entity-with-quality",
         style = green_button,
-        tooltip = { np("machine-tooltip") },
+        tooltip = grecipe.virtual_type == "spoilage" and { np("spoilage-tooltip") } or { np("machine-tooltip"), "", "" },
         name = "machine"
     }
     b.style.size = general_button_size
     local machine_name = machine.machine and machine.machine.name or nil
-    b.elem_value = { name = machine_name, quality = machine.machine_quality }
-    b.elem_tooltip = { type = "entity", name = machine_name }
+    if machine_name then
+        b.elem_value = { name = machine_name, quality = machine.machine_quality }
+        b.elem_tooltip = { type = "entity", name = machine_name }
+    end
     b.locked = true
     b.style.size = general_button_size
     tools.set_name_handler(b, np("machine"), { recipe_name = machine.grecipe.name })
     b.raise_hover_events = true
-    local label = b.add { type = "label", style = default_button_label_style, caption = caption, ignored_by_interaction = true, name = "count" }
+    if grecipe.virtual_type ~= "spoilage" then
+        b.add { type = "label", style = default_button_label_style, caption = caption, ignored_by_interaction = true, name = "count" }
+    end
 
     if manual_mode then
         local count_flow = line1.add { type = "flow", direction = "vertical" }
@@ -827,16 +831,23 @@ local function create_product_line(container, machine, manual_mode, color_values
         tools.set_name_handler(b, np("dec_mcount"), { recipe_name = machine.grecipe.name })
     end
 
-    local frecipe = line1.add {
-        type = "choose-elem-button",
-        elem_type = "recipe",
-        recipe = gutils.get_recipe_base_name(machine.name),
-        style = recipe_button_style
-    }
+    local frecipe
+    if grecipe.virtual_type and grecipe.products and #grecipe.products > 0 then
+        frecipe = gutils.create_product_button(line1, grecipe.products[1].name)
+        frecipe.style = recipe_button_style
+    else
+        local base_name = gutils.get_recipe_base_name(machine.name)
+        frecipe = line1.add {
+            type = "choose-elem-button",
+            elem_type = "recipe",
+            recipe = base_name,
+            style = recipe_button_style
+        }
+        frecipe.elem_tooltip = { type = "recipe", name = base_name }
+    end
     frecipe.style.right_margin = 5
     frecipe.locked = true
     frecipe.style.size = general_button_size
-    frecipe.elem_tooltip = { type = "recipe", name = gutils.get_recipe_base_name(machine.name) }
     frecipe.tooltip = { np("recipe_tooltip") }
     tools.set_name_handler(frecipe, np("recipe_detail"), { recipe_name = machine.name })
 
@@ -879,12 +890,22 @@ local function create_product_line(container, machine, manual_mode, color_values
             if value >= 0 then style = green_button else style = red_button end
         end
 
-        b = recipe_row.add { type = "choose-elem-button",
-            elem_type = type,
-            item = iname,
-            fluid = ingredient.name,
-            style = style
-        }
+        if type == "item" and gingredient.quality and gingredient.quality ~= "normal" then
+            b = recipe_row.add { type = "choose-elem-button",
+                elem_type = "item-with-quality",
+                style = style
+            }
+            b.elem_value = { name = iname, quality = gingredient.quality }
+            b.elem_tooltip = { type = "item", name = iname, quality = gingredient.quality }
+        else
+            b = recipe_row.add { type = "choose-elem-button",
+                elem_type = type,
+                item = iname,
+                fluid = ingredient.name,
+                style = style
+            }
+            b.elem_tooltip = { type = type, name = iname }
+        end
 
         local amount = ingredient.amount * machine.limited_craft_s * count
         amount = fround(amount)
@@ -892,7 +913,6 @@ local function create_product_line(container, machine, manual_mode, color_values
 
         b.style.size = general_button_size
         b.locked = true
-        b.elem_tooltip = { type = type, name = iname }
         if gingredient.temperature then
             b.tooltip = { np("ingredient_tooltip_temperature"), tostring(gingredient.temperature), s_amount }
         else
@@ -922,34 +942,53 @@ local function create_product_line(container, machine, manual_mode, color_values
     b.style.size = 24
     b.style.margin = 5
 
+    local player = game.players[line1.player_index]
+    local g = gutils.get_graph(player)
+
     for index, product in pairs(machine.recipe.products) do
         local type = product.type
-        local style = product_button_style
         local pname = product.name
         local gproduct = grecipe.products[index]
-        local product_name = gproduct.name
-        if color_values then
-            local value = color_values[product_name] or 0
-            if value >= 0 then style = green_button else style = red_button end
+        local base_q = machine.recipe_quality or (g and g.default_recipe_quality) or "normal"
+
+        local function add_product_btn(q_name, q_prod_name, amount_val)
+            local style = product_button_style
+            if color_values then
+                local value = color_values[q_prod_name] or 0
+                if value >= 0 then style = green_button else style = red_button end
+            end
+            local amt = fround(amount_val * count)
+            local s_amount = luautil.format_number(amt)
+            local pb
+            if type == "item" and q_name and q_name ~= "normal" then
+                pb = recipe_row.add { type = "choose-elem-button", elem_type = "item-with-quality", style = style }
+                pb.elem_value = { name = pname, quality = q_name }
+                pb.elem_tooltip = { type = "item", name = pname, quality = q_name }
+            else
+                pb = recipe_row.add { type = "choose-elem-button", elem_type = type, item = pname, fluid = product.name, style = style }
+                pb.elem_tooltip = { type = type, name = pname }
+            end
+            pb.style.size = general_button_size
+            pb.locked = true
+            if gproduct.temperature then
+                pb.tooltip = { np("production_tooltip_temperature"), tostring(gproduct.temperature), s_amount }
+            else
+                pb.tooltip = { np("production_tooltip"), s_amount }
+            end
+            tools.set_name_handler(pb, np("open_product"), { recipe_name = machine.name, product_name = q_prod_name, action = commons.action_consumer })
+            pb.add { type = "label", style = default_button_label_style, caption = s_amount, ignored_by_interaction = true }
         end
 
-        local amount = get_product_amount(machine, product)
-        amount = amount * count
-        amount = fround(amount)
-        local s_amount = luautil.format_number(amount)
-
-        b = recipe_row.add { type = "choose-elem-button", elem_type = type, item = pname, fluid = product.name, style = style }
-        b.style.size = general_button_size
-        b.locked = true
-        b.elem_tooltip = { type = type, name = pname }
-        if gproduct.temperature then
-            b.tooltip = { np("production_tooltip_temperature"), tostring(gproduct.temperature), s_amount }
+        if type == "item" and not grecipe.quality_percent and ((machine.quality and machine.quality > 0) or base_q ~= "normal") then
+            local base_amount = production.get_base_product_amount(machine, product)
+            local dist = gutils.get_quality_distribution(player and player.force, base_q, machine.quality or 0)
+            for _, entry in ipairs(dist) do
+                local q_prod_name = (entry.quality == "normal") and ("item/" .. pname) or ("item/" .. pname .. "/=/" .. entry.quality)
+                add_product_btn(entry.quality, q_prod_name, base_amount * entry.factor)
+            end
         else
-            b.tooltip = { np("production_tooltip"), s_amount }
+            add_product_btn(gproduct.quality, gproduct.name, get_product_amount(machine, product))
         end
-        tools.set_name_handler(b, np("open_product"), { recipe_name = machine.name, product_name = product_name, action = commons.action_consumer })
-
-        b.add { type = "label", style = default_button_label_style, caption = s_amount, ignored_by_interaction = true }
     end
 end
 product_panel.create_product_line = create_product_line
@@ -979,14 +1018,19 @@ function product_panel.update_error_panel(g, error_panel)
     for _, machine in pairs(failed_machines) do
         local line = error_panel.add { type = "flow", direction = "horizontal" }
 
-        local b = line.add { type = "choose-elem-button", elem_type = "recipe", recipe = machine.recipe.name }
+        local b
+        if machine.grecipe and machine.grecipe.virtual_type and machine.grecipe.products and #machine.grecipe.products > 0 then
+            b = gutils.create_product_button(line, machine.grecipe.products[1].name)
+        else
+            b = line.add { type = "choose-elem-button", elem_type = "recipe", recipe = gutils.get_recipe_base_name(machine.recipe and machine.recipe.name or machine.name) }
+        end
         b.locked = true
         b.style.size = general_button_size
         tools.set_name_handler(b, np("recipe_detail"), { recipe_name = machine.name })
 
         local flow = line.add { type = "flow", direction = "vertical" }
         flow.add { type = "label", caption = { np("error_recipe_lanel"),
-            translations.get_recipe_name(error_panel.player_index, machine.name) } }
+            gutils.get_recipe_name(game.players[error_panel.player_index], machine.grecipe) } }
 
         local line1 = flow.add { type = "flow", direction = "horizontal" }
 
@@ -999,7 +1043,7 @@ function product_panel.update_error_panel(g, error_panel)
                 local count = 0
                 local found
                 for _, gproduct in pairs(products) do
-                    if g.bound_products[gproduct.name] then
+                    if g.bound_products and g.bound_products[gproduct.name] then
                         count = count + 1
                         found = gproduct
                     end
@@ -1757,7 +1801,8 @@ tools.on_named_event(np("open_product"), defines.events.on_gui_click,
 
         if not (e.button ~= defines.mouse_button_type.left or e.shift or e.control) then
             if not recipe_name or not product_name then return end
-            recipe_selection.open(g, { product = g.products[product_name], action = action })
+            local gproduct = g.products[product_name] or graph.get_or_create_product(g, product_name, false)
+            recipe_selection.open(g, { product = gproduct, action = action })
         elseif not (e.button ~= defines.mouse_button_type.right or e.shift or e.control) then
             if not product_name then return end
             recipe_selection.open(g, { product = g.products[product_name], action = commons.action_used_in_recipe })
@@ -1777,6 +1822,11 @@ tools.on_named_event(np("machine"), defines.events.on_gui_hover,
         if not recipe_name then return end
 
         local grecipe = g.recipes[recipe_name]
+        if not grecipe then return end
+        if grecipe.virtual_type == "spoilage" then
+            e.element.tooltip = { np("spoilage-tooltip") }
+            return
+        end
         local machine = grecipe.machine
 
         local parts = { "" }
@@ -1796,7 +1846,7 @@ tools.on_named_event(np("machine"), defines.events.on_gui_hover,
             end
             e.element.tooltip = { np("machine-tooltip"), { "", tools.fround(machine.count), " x ", machine.machine.localised_name }, parts }
         else
-            e.element.tooltip = { np("machine-tooltip"), "" }
+            e.element.tooltip = { np("machine-tooltip"), "", "" }
         end
     end)
 

@@ -49,12 +49,13 @@ end
 
 
 local function load_translations()
-    load_names_and_descriptions("fluid", prototypes.fluid)
-    load_names_and_descriptions("item", prototypes.item)
+    dictionary.new("virtual")
+    dictionary.add("virtual", "mining-prefix", { "factory_graph-gutils.mining-prefix" })
+    dictionary.add("virtual", "spoil-prefix", { "factory_graph-gutils.spoil-prefix" })
 
-    load_names_and_descriptions("recipe_category", prototypes.recipe_category)
-    load_names_and_descriptions("recipe", prototypes.recipe)
-
+    load_names("fluid", prototypes.fluid)
+    load_names("item", prototypes.item)
+    load_names("recipe", prototypes.recipe)
     load_names("entity", prototypes.entity)
     load_names("technology", prototypes.technology)
 end
@@ -97,9 +98,9 @@ end
 function translations.get_recipe_name(player_index, name)
     local recipe_name = translations.get_translation(player_index, "recipe_name", name) or ""
     if recipe_name == "" then
-        local name = string.gmatch(name, tools.fluid_recipe_pattern)()
-        if name then
-            recipe_name = translations.get_translation(player_index, "recipe_name", name) or ""
+        local base = string.gmatch(name, "([^/]+)")()
+        if base then
+            recipe_name = translations.get_translation(player_index, "recipe_name", base) or ""
         end
     end
     return recipe_name
@@ -158,6 +159,13 @@ end
 ---@param dic_name string
 ---@return table<string, string>
 function translations.get_all(player_index, dic_name)
+    local player = game.get_player(player_index)
+    if player then
+        local vars = tools.get_vars(player)
+        if vars.translations and vars.translations[dic_name] then
+            return vars.translations[dic_name]
+        end
+    end
     local all = dictionary.get_all(player_index)
     if not all then return {} end
     local dic = all[dic_name] or {}

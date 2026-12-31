@@ -1,9 +1,17 @@
 ---------------------------------------------------------------------------------------------------
-Version: 2.1.2
-Date: 30. 12. 2026.
+Version: 2.2.0
+Date: 31. 12. 2026.
   Features:
+    - Support Offshore Pump, Mining Drill (including optional required fluid), Pumpjack, and Agricultural Tower as virtual recipes and for map import/selection
+    - Support spoilage as a virtual recipe from spoilable item to spoil result
+    - Support quality recipes and quality module output distributions across the graph, recipe selection, machine settings, production panel, and recipe panel
+    - Add recipe quality selector in machine settings and recipe selection, using graph settings recipe quality as default
     - Add global setting to filter machine lists and default machine selection by the player's current surface (physical or remote)
     - Highlight recipes in red in the recipe selection list when not authorized on the current surface or when no machine can craft them
+  Changes:
+    - Move the selection checkbox to the first column in the recipe selection list
+  Optimizations:
+    - Speed up translation loading by removing unused description and recipe category dictionaries
 ---------------------------------------------------------------------------------------------------
 Version: 2.1.1
 Date: 27. 12. 2026.

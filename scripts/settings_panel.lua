@@ -4,6 +4,8 @@ local translations = require("scripts.translations")
 local graph = require("scripts.graph")
 local gutils = require("scripts.gutils")
 local colors = require("scripts.colors")
+local machinedb = require("scripts.machinedb")
+local production = require("scripts.production")
 
 local prefix = commons.prefix
 
@@ -284,7 +286,7 @@ function settings_panel.create(player_index)
         local index = 1
         for _, q in pairs(prototypes.quality) do
             if not q.hidden then
-                table.insert(qualities, q.localised_name)
+                table.insert(qualities, { "", "[img=quality." .. q.name .. "] ", q.localised_name })
                 if q.name == g.default_recipe_quality then
                     current_quality = index
                 end
@@ -476,6 +478,7 @@ local function save(player, frame)
     g.preferred_beacon_modules = blist_values(field_table.preferred_beacon_modules)
     g.preferred_fuels = blist_values(field_table.preferred_fuels)
 
+    local old_default_recipe_quality = g.default_recipe_quality
     local default_quality = field_table.default_recipe_quality
     if default_quality then
         local index = default_quality.selected_index
@@ -491,6 +494,7 @@ local function save(player, frame)
             end
         end
     end
+    local quality_change = old_default_recipe_quality ~= g.default_recipe_quality
 
     local visible_layers_flow = field_table.visible_layers
     local visible_layers = {}
@@ -526,6 +530,16 @@ local function save(player, frame)
     g.visible_layers = visible_layers
     if show_hidden_change or layer_change then
         graph.deferred_update(player, { selection_changed = true, do_layout = true })
+    elseif quality_change then
+        for _, grecipe in pairs(g.selection) do
+            if not grecipe.production_config then
+                local config = machinedb.get_default_config(g, grecipe.name, {})
+                local machine = config and production.compute_machine(g, grecipe, config) or nil
+                gutils.sync_recipe_quality_products(g, grecipe, machine)
+            end
+        end
+        graph.deferred_update(player, { selection_changed = true, do_layout = true })
+        gutils.fire_production_data_change(g)
     elseif need_selection_change then
         graph.deferred_update(player, {
             do_redraw = true,

@@ -54,6 +54,7 @@ local commons = {
         too_many_free_variables = "too_many_free_variables",
         too_many_constraints = "too_many_constraints",
         cannot_find_machine = "cannot_find_machine",
+        no_machine_on_surface = "no_machine_on_surface",
         use_handcraft_recipe = "use_handcraft_recipe"
     },
     generate_with_lab_tiles = true,

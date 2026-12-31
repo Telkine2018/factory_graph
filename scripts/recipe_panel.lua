@@ -71,7 +71,12 @@ function recipe_panel.create(player_index, grecipe)
     local recipe = gutils.get_recipe_prototype(grecipe.name)
 
     ---@type LocalisedString
-    local name = translations.get_recipe_name(player_index, grecipe.name)
+    local name = grecipe.virtual_type and gutils.get_recipe_name(player, grecipe)
+        or translations.get_recipe_name(player_index, grecipe.name)
+    local rq = grecipe.recipe_quality or (grecipe.production_config and grecipe.production_config.recipe_quality)
+    if rq and rq ~= "normal" then
+        name = { "", "[img=quality." .. rq .. "] ", name }
+    end
 
     if add_debug_info then
         name = { "", name, "[", grecipe.name, "]" }
@@ -105,8 +110,12 @@ function recipe_panel.create(player_index, grecipe)
 
     if recipe.ingredients and #recipe.ingredients > 0 then
         add_line({ np("ingredients") })
-        for _, p in pairs(recipe.ingredients) do
+        for index, p in pairs(recipe.ingredients) do
             local caption
+            local ging = grecipe.ingredients and grecipe.ingredients[index]
+            local iq = (p.type == "item" and ging and ging.quality and ging.quality ~= "normal") and ging.quality or nil
+            local icon_tag = iq and ("[" .. p.type .. "=" .. p.name .. ",quality=" .. iq .. "]") or ("[" .. p.type .. "=" .. p.name .. "]")
+            local prod_key = (ging and ging.name) or (p.type .. "/" .. p.name)
 
             local temperature_label = ""
             ---@type any
@@ -126,12 +135,16 @@ function recipe_panel.create(player_index, grecipe)
                 local per_machine = production.get_ingredient_amount(machine, p)
                 caption = { np("ingredient"),
                     tools.fround(per_machine * machine.count),
-                    "[" .. p.type .. "=" .. p.name .. "]",
-                    gutils.get_product_name(player, p.type .. "/" .. p.name),
+                    icon_tag,
+                    gutils.get_product_name(player, prod_key),
                     "(" .. tools.fround(per_machine) .. "/m) " .. temperature_label
                 }
             else
-                caption = { "", get_product_label(player_index, p), temperature_label }
+                if iq then
+                    caption = { "", icon_tag, " ", p.amount or "", " x ", gutils.get_product_name(player, prod_key), temperature_label }
+                else
+                    caption = { "", get_product_label(player_index, p), temperature_label }
+                end
                 if add_debug_info then
                     caption = { "", caption, " [", p.name, "]" }
                 end
@@ -143,31 +156,58 @@ function recipe_panel.create(player_index, grecipe)
 
     if recipe.products and #recipe.products > 0 then
         add_line({ np("products") })
-        for _, p in pairs(recipe.products) do
+        local base_q = (machine and machine.recipe_quality) or rq or g.default_recipe_quality or "normal"
+        if not gutils.has_item_ingredient(grecipe) then
+            base_q = "normal"
+        end
+        for index, p in pairs(recipe.products) do
             if p.type ~= "research-progress" then
-                local caption
                 local temperature_label = ""
                 if p.temperature then
                     temperature_label = " (" .. p.temperature .. "°C)"
                 end
 
-                if machine and machine.count and machine.count > 0 then
-                    local per_machine = production.get_product_amount(machine, p)
-                    caption = { np("product"),
-                        tools.fround(per_machine * machine.count),
-                        "[" .. p.type .. "=" .. p.name .. "]",
-                        gutils.get_product_name(player, p.type .. "/" .. p.name),
-                        "(" .. tools.fround(per_machine) .. "/m)" ..
-                        temperature_label
-                    }
-                else
-                    caption = { "", get_product_label(player_index, p), temperature_label }
-                    if add_debug_info then
-                        caption = { "", caption, " [", p.name, "]" }
+                local function add_prod_line(q_name, prod_key, per_machine_val)
+                    local icon_tag = (p.type == "item" and q_name and q_name ~= "normal")
+                        and ("[item=" .. p.name .. ",quality=" .. q_name .. "]")
+                        or ("[" .. p.type .. "=" .. p.name .. "]")
+                    local caption
+                    if machine and machine.count and machine.count > 0 and per_machine_val then
+                        caption = { np("product"),
+                            tools.fround(per_machine_val * machine.count),
+                            icon_tag,
+                            gutils.get_product_name(player, prod_key),
+                            "(" .. tools.fround(per_machine_val) .. "/m)" ..
+                            temperature_label
+                        }
+                    else
+                        if q_name and q_name ~= "normal" then
+                            caption = { "", icon_tag, " ", gutils.get_product_name(player, prod_key), temperature_label }
+                        else
+                            caption = { "", get_product_label(player_index, p), temperature_label }
+                        end
+                        if add_debug_info then
+                            caption = { "", caption, " [", p.name, "]" }
+                        end
                     end
+                    local label = flow.add { type = "label", caption = caption }
+                    label.style.bottom_margin = 3
                 end
-                local label = flow.add { type = "label", caption = caption }
-                label.style.bottom_margin = 3
+
+                if p.type == "item" and not grecipe.quality_percent and machine and ((machine.quality and machine.quality > 0) or base_q ~= "normal") then
+                    local base_per_machine = production.get_base_product_amount(machine, p)
+                    local dist = gutils.get_quality_distribution(player.force, base_q, machine.quality or 0)
+                    for _, entry in ipairs(dist) do
+                        local q_prod_key = (entry.quality == "normal") and ("item/" .. p.name) or ("item/" .. p.name .. "/=/" .. entry.quality)
+                        add_prod_line(entry.quality, q_prod_key, base_per_machine * entry.factor)
+                    end
+                else
+                    local gprod = grecipe.products and grecipe.products[index]
+                    local pq = gprod and gprod.quality or nil
+                    local prod_key = (gprod and gprod.name) or (p.type .. "/" .. p.name)
+                    local per_machine = (machine and machine.count and machine.count > 0) and production.get_product_amount(machine, p) or nil
+                    add_prod_line(pq, prod_key, per_machine)
+                end
             end
         end
     end
@@ -177,7 +217,10 @@ function recipe_panel.create(player_index, grecipe)
 
     local machines = gutils.filter_machines_by_surface(player, machinedb.get_machines_for_recipe(recipe.name))
 
-    local technologies = prototypes.get_technology_filtered { { filter = "unlocks-recipe", recipe = recipe.name } }
+    local technologies = {}
+    if type(recipe) ~= "table" and prototypes.recipe[recipe.name] then
+        technologies = prototypes.get_technology_filtered { { filter = "unlocks-recipe", recipe = recipe.name } }
+    end
     if technologies and #technologies > 0 then
         add_line({ np("technology") })
 
@@ -195,7 +238,7 @@ function recipe_panel.create(player_index, grecipe)
             local prototypes = prototypes.get_recipe_filtered { { filter = "has-product-item", elem_filters = { { filter = "name", name = machine.name } } } }
             if prototypes and #prototypes > 0 then
                 for _, proto in pairs(prototypes) do
-                    if player.force.recipes[proto.name].enabled then
+                    if player.force.recipes[proto.name] and player.force.recipes[proto.name].enabled then
                         goto searched
                     end
                 end
