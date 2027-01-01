@@ -254,17 +254,37 @@ function production.compute_machine(g, grecipe, config)
         end
 
         local smachine = tools.id_to_signal(config.machine_name)
-        ---@cast smachine -nil
+        local machine_proto = smachine and prototypes.entity[smachine.name]
+        if not smachine or not machine_proto then
+            machine = {
+                grecipe = grecipe,
+                recipe = recipe,
+                config = config,
+                modules = {},
+                recipe_quality = gutils.has_item_ingredient(grecipe) and (config.recipe_quality or "normal") or "normal",
+                speed = 1,
+                productivity = 0,
+                consumption = 0,
+                pollution = 0,
+                quality = 0,
+                count = 0,
+                produced_craft_s = 1 / recipe.energy
+            }
+            goto skip
+        end
+
+        local m_quality = (smachine.quality and prototypes.quality[smachine.quality]) and smachine.quality or "normal"
+        local r_quality = (config.recipe_quality and prototypes.quality[config.recipe_quality]) and config.recipe_quality or "normal"
 
         ---@type ProductionMachine
         machine = {
             recipe_name = smachine.name,
-            machine_quality = smachine.quality or "normal",
+            machine_quality = m_quality,
             grecipe = grecipe,
             recipe = recipe,
-            machine = prototypes.entity[smachine.name],
+            machine = machine_proto,
             config = config,
-            recipe_quality = gutils.has_item_ingredient(grecipe) and (config.recipe_quality or "normal") or "normal"
+            recipe_quality = gutils.has_item_ingredient(grecipe) and r_quality or "normal"
         }
 
         machine.modules = {}
@@ -272,9 +292,12 @@ function production.compute_machine(g, grecipe, config)
         if config.machine_modules then
             for _, module_id in pairs(config.machine_modules) do
                 local smodule = tools.id_to_signal(module_id)
-                ---@cast smodule -nil
-                table.insert(machine.modules, prototypes.item[smodule.name])
-                table.insert(machine.module_qualities, smodule.quality)
+                local module_proto = smodule and prototypes.item[smodule.name]
+                if module_proto then
+                    table.insert(machine.modules, module_proto)
+                    local mod_q = (smodule.quality and prototypes.quality[smodule.quality]) and smodule.quality or "normal"
+                    table.insert(machine.module_qualities, mod_q)
+                end
             end
         end
 
@@ -337,34 +360,36 @@ function production.compute_machine(g, grecipe, config)
 
         if config.beacon_name and config.beacon_modules and config.beacon_count > 0 then
             local sbeacon = tools.id_to_signal(config.beacon_name)
-            ---@cast sbeacon -nil
-            local beacon = prototypes.entity[sbeacon.name]
-            local effectivity = beacon.distribution_effectivity
-            local profile = beacon.profile
-            local beacon_count = config.beacon_count or 0
+            local beacon = sbeacon and prototypes.entity[sbeacon.name]
+            if beacon then
+                local effectivity = beacon.distribution_effectivity
+                local profile = beacon.profile
+                local beacon_count = config.beacon_count or 0
 
-            local qproto = prototypes.quality[sbeacon.quality or "normal"]
-            effectivity = effectivity + beacon.distribution_effectivity_bonus_per_quality_level * qproto.level
+                local qproto = prototypes.quality[(sbeacon.quality and prototypes.quality[sbeacon.quality]) and sbeacon.quality or "normal"]
+                effectivity = effectivity + beacon.distribution_effectivity_bonus_per_quality_level * qproto.level
 
-            if profile then
-                local index = #profile
-                if index > config.beacon_count then
-                    index = config.beacon_count
+                if profile then
+                    local index = #profile
+                    if index > config.beacon_count then
+                        index = config.beacon_count
+                    end
+                    effectivity = profile[index] * effectivity
                 end
-                effectivity = profile[index] * effectivity
-            end
 
-            for _, module_id in pairs(config.beacon_modules) do
-                local smodule = tools.id_to_signal(module_id)
-                ---@cast smodule -nil
-                local module = prototypes.item[smodule.name]
-                local effects = module.module_effects
+                for _, module_id in pairs(config.beacon_modules) do
+                    local smodule = tools.id_to_signal(module_id)
+                    local module = smodule and prototypes.item[smodule.name]
+                    if module and module.module_effects then
+                        local effects = module.module_effects
 
-                local qproto = prototypes.quality[smodule.quality or "normal"]
-                local qmodifier = 1 + qproto.level * 0.3
+                        local mqproto = prototypes.quality[(smodule.quality and prototypes.quality[smodule.quality]) and smodule.quality or "normal"]
+                        local qmodifier = 1 + mqproto.level * 0.3
 
-                apply_effect(effects, qmodifier, effectivity * beacon_count)
-                ::skip::
+                        apply_effect(effects, qmodifier, effectivity * beacon_count)
+                    end
+                    ::skip::
+                end
             end
         end
         if speed < -0.8 then

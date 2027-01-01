@@ -31,9 +31,42 @@ end
 
 ---@param flow LuaGuiElement
 ---@param save Saving
+---@param signal SignalID?
+---@return boolean
+local function is_valid_signal(signal)
+    if not signal or not signal.name then return false end
+    if signal.quality and not prototypes.quality[signal.quality] then
+        signal.quality = nil
+    end
+    local stype = signal.type or "item"
+    if stype == "item" then
+        return prototypes.item[signal.name] ~= nil
+    elseif stype == "fluid" then
+        return prototypes.fluid[signal.name] ~= nil
+    elseif stype == "virtual" or stype == "virtual-signal" then
+        return prototypes.virtual_signal[signal.name] ~= nil
+    end
+    return false
+end
+
+---@param sprite string?
+---@return SignalID
+local function safe_signal_from_sprite(sprite)
+    if sprite then
+        local signal = tools.sprite_to_signal(sprite)
+        if is_valid_signal(signal) then
+            ---@cast signal -nil
+            return signal
+        end
+    end
+    return { type = "virtual", name = "signal-I" }
+end
+
+---@param flow LuaGuiElement
+---@param save Saving
 local function load_current_header(flow, save)
-    flow.icon1.elem_value = tools.sprite_to_signal(save.icon1)
-    flow.icon2.elem_value = tools.sprite_to_signal(save.icon2)
+    flow.icon1.elem_value = safe_signal_from_sprite(save.icon1)
+    flow.icon2.elem_value = safe_signal_from_sprite(save.icon2)
     flow.label.text = save.label
 end
 
@@ -143,13 +176,13 @@ function saving.update(player, container)
         cb.style.horizontal_align = "center"
         tools.set_name_handler(cb, np("pin"))
 
-        local signal1 = tools.sprite_to_signal(save.icon1)
+        local signal1 = safe_signal_from_sprite(save.icon1)
         local b       = line.add { type = "choose-elem-button", elem_type = "signal", signal = signal1, tooltip = { np("load-tooltip") }, name = "b1" }
         b.locked      = true
         b.style.size  = button_size
         tools.set_name_handler(b, np("load"))
 
-        local signal2 = tools.sprite_to_signal(save.icon2)
+        local signal2 = safe_signal_from_sprite(save.icon2)
         b             = line.add { type = "choose-elem-button", elem_type = "signal", signal = signal2, tooltip = { np("load-tooltip") }, name = "b2" }
         b.locked      = true
         b.style.size  = button_size
@@ -535,7 +568,7 @@ local function derive_import_header(player, data)
     local first, second
     if data.config and data.config.iovalues then
         for name, value in pairs(data.config.iovalues) do
-            if type(value) == "number" then
+            if type(value) == "number" and is_valid_signal(tools.id_to_signal(name)) then
                 if not first then
                     first = name
                 else
@@ -550,13 +583,18 @@ local function derive_import_header(player, data)
             local proto = gutils.get_recipe_prototype(rec.name)
                 or gutils.get_recipe_prototype(gutils.get_recipe_base_name(rec.name))
             if proto and proto.products and #proto.products > 0 then
-                local p1 = proto.products[1]
-                first = p1.type .. "/" .. p1.name
-                if #proto.products > 1 then
-                    local p2 = proto.products[2]
-                    second = p2.type .. "/" .. p2.name
+                for _, p in pairs(proto.products) do
+                    local pid = p.type .. "/" .. p.name
+                    if is_valid_signal(tools.id_to_signal(pid)) then
+                        if not first then
+                            first = pid
+                        elseif not second then
+                            second = pid
+                            break
+                        end
+                    end
                 end
-                break
+                if first then break end
             end
         end
     end
@@ -566,14 +604,14 @@ local function derive_import_header(player, data)
     local icon1, icon2, label
     if first then
         local sfirst = tools.id_to_signal(first)
-        if sfirst then
+        if is_valid_signal(sfirst) then
             icon1 = tools.signal_to_sprite(sfirst)
         end
         label = gutils.get_product_name(player, first) or first
     end
     if second then
         local ssecond = tools.id_to_signal(second)
-        if ssecond then
+        if is_valid_signal(ssecond) then
             icon2 = tools.signal_to_sprite(ssecond)
         end
     end

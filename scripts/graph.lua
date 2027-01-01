@@ -1522,6 +1522,151 @@ end
 ---@param g Graph
 ---@param g Graph
 ---@param data SavingData
+---@param id string?
+---@param proto_dict table<string, any>
+---@param prefix_type string
+---@return string?
+local function sanitize_entity_or_item_id(id, proto_dict, prefix_type)
+    if type(id) ~= "string" then return nil end
+    local sig = tools.id_to_signal(id)
+    if not sig or not sig.name or not proto_dict[sig.name] then
+        return nil
+    end
+    if sig.quality and not prototypes.quality[sig.quality] then
+        return prefix_type .. "/" .. sig.name
+    end
+    return id
+end
+
+---@param config ProductionConfig?
+---@return ProductionConfig?
+local function sanitize_production_config(config)
+    if type(config) ~= "table" then return nil end
+    local clean = tools.table_dup(config)
+
+    if clean.machine_name then
+        local valid_machine = sanitize_entity_or_item_id(clean.machine_name, prototypes.entity, "entity")
+        if not valid_machine then
+            return nil
+        end
+        clean.machine_name = valid_machine
+    end
+
+    if type(clean.machine_modules) == "table" then
+        local valid_modules = {}
+        for _, m_id in pairs(clean.machine_modules) do
+            local valid_m = sanitize_entity_or_item_id(m_id, prototypes.item, "item")
+            if valid_m then
+                table.insert(valid_modules, valid_m)
+            end
+        end
+        clean.machine_modules = valid_modules
+    end
+
+    if clean.machine_fuel and not prototypes.item[clean.machine_fuel] then
+        clean.machine_fuel = nil
+    end
+
+    if clean.beacon_name then
+        local valid_beacon = sanitize_entity_or_item_id(clean.beacon_name, prototypes.entity, "entity")
+        if not valid_beacon then
+            clean.beacon_name = nil
+            clean.beacon_modules = nil
+            clean.beacon_count = 0
+        else
+            clean.beacon_name = valid_beacon
+        end
+    end
+
+    if type(clean.beacon_modules) == "table" then
+        local valid_bmodules = {}
+        for _, m_id in pairs(clean.beacon_modules) do
+            local valid_m = sanitize_entity_or_item_id(m_id, prototypes.item, "item")
+            if valid_m then
+                table.insert(valid_bmodules, valid_m)
+            end
+        end
+        clean.beacon_modules = valid_bmodules
+    end
+
+    if clean.recipe_quality and not prototypes.quality[clean.recipe_quality] then
+        clean.recipe_quality = "normal"
+    end
+
+    return clean
+end
+
+---@param g Graph
+local function sanitize_graph_fields(g)
+    if type(g.iovalues) == "table" then
+        for name, _ in pairs(g.iovalues) do
+            local ptype, pname = gutils.split_name(name)
+            if ptype == "item" then
+                if not pname or not prototypes.item[pname] then
+                    g.iovalues[name] = nil
+                end
+            elseif ptype == "fluid" then
+                if not pname or not prototypes.fluid[pname] then
+                    g.iovalues[name] = nil
+                end
+            else
+                g.iovalues[name] = nil
+            end
+        end
+    end
+
+    if type(g.preferred_machines) == "table" then
+        for k, m_id in pairs(g.preferred_machines) do
+            g.preferred_machines[k] = sanitize_entity_or_item_id(m_id, prototypes.entity, "entity")
+        end
+    end
+
+    if type(g.preferred_modules) == "table" then
+        local valid = {}
+        for _, m_id in pairs(g.preferred_modules) do
+            local valid_m = sanitize_entity_or_item_id(m_id, prototypes.item, "item")
+            if valid_m then
+                table.insert(valid, valid_m)
+            end
+        end
+        g.preferred_modules = valid
+    end
+
+    if g.preferred_beacon then
+        g.preferred_beacon = sanitize_entity_or_item_id(g.preferred_beacon, prototypes.entity, "entity")
+    end
+
+    if type(g.lab_packs) == "table" then
+        local valid = {}
+        for _, item_name in pairs(g.lab_packs) do
+            if type(item_name) == "string" and prototypes.item[item_name] then
+                table.insert(valid, item_name)
+            end
+        end
+        g.lab_packs = valid
+    end
+
+    if g.default_recipe_quality and not prototypes.quality[g.default_recipe_quality] then
+        g.default_recipe_quality = "normal"
+    end
+
+    if type(g.excluded_categories) == "table" then
+        for cat, _ in pairs(g.excluded_categories) do
+            if not prototypes.recipe_category[cat] then
+                g.excluded_categories[cat] = nil
+            end
+        end
+    end
+
+    if type(g.excluded_subgroups) == "table" then
+        for sub, _ in pairs(g.excluded_subgroups) do
+            if not prototypes.item_subgroup[sub] then
+                g.excluded_subgroups[sub] = nil
+            end
+        end
+    end
+end
+
 function graph.load_saving(g, data)
     drawing.delete_content(g)
     gutils.clear(g)
@@ -1532,6 +1677,7 @@ function graph.load_saving(g, data)
             g[field] = data.config[field]
         end
     end
+    sanitize_graph_fields(g)
     if not g.color_index then g.color_index = 0 end
     g.visibility = data.config.visibility
 
@@ -1554,7 +1700,7 @@ function graph.load_saving(g, data)
             selection[grecipe.name] = current
             current.layer = tools.check_sprite(grecipe.layer)
             current.mcount = grecipe.mcount
-            current.production_config = grecipe.production_config
+            current.production_config = sanitize_production_config(grecipe.production_config)
             if grecipe.col then
                 set_recipe_location(g, current, grecipe.col, grecipe.line)
             end
