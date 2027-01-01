@@ -338,6 +338,18 @@ local function name_or_empty_filter(names)
     return { { filter = "name", name = names } }
 end
 
+---@param prototype_type string
+---@param name string?
+---@return string?
+local function safe_get_created_mod(prototype_type, name)
+    if not name then return nil end
+    local ok, history = pcall(prototypes.get_history, prototype_type, name)
+    if ok and history then
+        return history.created
+    end
+    return nil
+end
+
 ---@param g Graph
 ---@param flow LuaGuiElement
 local function update_choose_filters(g, flow)
@@ -345,15 +357,51 @@ local function update_choose_filters(g, flow)
     local choose_item = flow.choose_item
     local choose_fluid = flow.choose_fluid
 
+    local vars = g.player and tools.get_vars(g.player)
+    local use_mods_filtering = vars and vars.use_mods_filtering
+    local mods_filter = (vars and vars.mods_filter) or {}
+
+    local function is_mod_allowed(prototype_type, name)
+        if not use_mods_filtering then
+            return true
+        end
+        local mod_name = safe_get_created_mod(prototype_type, name)
+        return mod_name ~= nil and mods_filter[mod_name] == true
+    end
+
     if not g.show_only_researched then
-        if choose_recipe then
-            choose_recipe.elem_filters = (not g.show_hidden) and { { filter = "hidden", invert = true, mode = "and" } } or nil
-        end
-        if choose_item then
-            choose_item.elem_filters = nil
-        end
-        if choose_fluid then
-            choose_fluid.elem_filters = nil
+        if use_mods_filtering then
+            if choose_recipe then
+                choose_recipe.elem_filters = (not g.show_hidden) and { { filter = "hidden", invert = true, mode = "and" } } or nil
+            end
+            if choose_item then
+                local item_names = {}
+                for iname, proto in pairs(prototypes.item) do
+                    if (g.show_hidden or not proto.hidden) and is_mod_allowed("item", iname) then
+                        table.insert(item_names, iname)
+                    end
+                end
+                choose_item.elem_filters = name_or_empty_filter(item_names)
+            end
+            if choose_fluid then
+                local fluid_names = {}
+                for fname, proto in pairs(prototypes.fluid) do
+                    if (g.show_hidden or not proto.hidden) and is_mod_allowed("fluid", fname) then
+                        table.insert(fluid_names, fname)
+                    end
+                end
+                choose_fluid.elem_filters = name_or_empty_filter(fluid_names)
+            end
+        else
+            if choose_recipe then
+                choose_recipe.elem_filters = (not g.show_hidden) and { { filter = "hidden", invert = true, mode = "and" } } or nil
+            end
+            if choose_item then
+                choose_item.elem_filters = nil
+            end
+            if choose_fluid then
+                choose_fluid.elem_filters = nil
+            end
         end
         return
     end
@@ -373,13 +421,13 @@ local function update_choose_filters(g, flow)
             end
             if ptype == "item" and not item_set[pname] then
                 local proto = prototypes.item[pname]
-                if proto and (g.show_hidden or not proto.hidden) then
+                if proto and (g.show_hidden or not proto.hidden) and is_mod_allowed("item", pname) then
                     item_set[pname] = true
                     table.insert(item_names, pname)
                 end
             elseif ptype == "fluid" and not fluid_set[pname] then
                 local proto = prototypes.fluid[pname]
-                if proto and (g.show_hidden or not proto.hidden) then
+                if proto and (g.show_hidden or not proto.hidden) and is_mod_allowed("fluid", pname) then
                     fluid_set[pname] = true
                     table.insert(fluid_names, pname)
                 end
@@ -409,13 +457,13 @@ local function update_choose_filters(g, flow)
                             local pname = ing.name
                             if ing.type == "item" and not item_set[pname] then
                                 local proto = prototypes.item[pname]
-                                if proto and (g.show_hidden or not proto.hidden) then
+                                if proto and (g.show_hidden or not proto.hidden) and is_mod_allowed("item", pname) then
                                     item_set[pname] = true
                                     table.insert(item_names, pname)
                                 end
                             elseif ing.type == "fluid" and not fluid_set[pname] then
                                 local proto = prototypes.fluid[pname]
-                                if proto and (g.show_hidden or not proto.hidden) then
+                                if proto and (g.show_hidden or not proto.hidden) and is_mod_allowed("fluid", pname) then
                                     fluid_set[pname] = true
                                     table.insert(fluid_names, pname)
                                 end
@@ -428,13 +476,13 @@ local function update_choose_filters(g, flow)
                                 local pname = prod.name
                                 if prod.type == "item" and not item_set[pname] then
                                     local proto = prototypes.item[pname]
-                                    if proto and (g.show_hidden or not proto.hidden) then
+                                    if proto and (g.show_hidden or not proto.hidden) and is_mod_allowed("item", pname) then
                                         item_set[pname] = true
                                         table.insert(item_names, pname)
                                     end
                                 elseif prod.type == "fluid" and not fluid_set[pname] then
                                     local proto = prototypes.fluid[pname]
-                                    if proto and (g.show_hidden or not proto.hidden) then
+                                    if proto and (g.show_hidden or not proto.hidden) and is_mod_allowed("fluid", pname) then
                                         fluid_set[pname] = true
                                         table.insert(fluid_names, pname)
                                     end
@@ -610,7 +658,7 @@ function recipe_selection.open(g, options)
                 end
             end
         end
-        local qselector = search_text_flow.add { type = "drop-down", items = quality_items, selected_index = qselected, name = np("quality") }
+        local qselector = search_text_flow.add { type = "drop-down", items = quality_items, selected_index = qselected, name = np("quality"), tooltip = { np("quality-tooltip") } }
         qselector.style.left_margin = 10
         tools.set_name_handler(qselector, np("quality_in_list"), { quality_names = quality_names })
     end
@@ -903,6 +951,40 @@ function recipe_selection.display_remaining(g, remaining_pane)
     end
 end
 
+---@param grecipe GRecipe
+---@return string?
+local function get_recipe_mod(grecipe)
+    if grecipe.virtual_type then
+        if grecipe.virtual_type == "spoil" then
+            if grecipe.virtual_entity and prototypes.item[grecipe.virtual_entity] then
+                return safe_get_created_mod("item", grecipe.virtual_entity)
+            end
+        elseif grecipe.virtual_type == "offshore-pump" then
+            if grecipe.virtual_fluid and prototypes.fluid[grecipe.virtual_fluid] then
+                return safe_get_created_mod("fluid", grecipe.virtual_fluid)
+            elseif grecipe.virtual_entity and prototypes.entity[grecipe.virtual_entity] then
+                return safe_get_created_mod("entity", grecipe.virtual_entity)
+            elseif grecipe.virtual_entity and prototypes.tile[grecipe.virtual_entity] then
+                return safe_get_created_mod("tile", grecipe.virtual_entity)
+            end
+        elseif grecipe.virtual_entity then
+            if prototypes.entity[grecipe.virtual_entity] then
+                return safe_get_created_mod("entity", grecipe.virtual_entity)
+            elseif prototypes.item[grecipe.virtual_entity] then
+                return safe_get_created_mod("item", grecipe.virtual_entity)
+            elseif prototypes.tile[grecipe.virtual_entity] then
+                return safe_get_created_mod("tile", grecipe.virtual_entity)
+            end
+        end
+    else
+        local base_name = gutils.get_recipe_base_name(grecipe.name)
+        if base_name and prototypes.recipe[base_name] then
+            return safe_get_created_mod("recipe", base_name)
+        end
+    end
+    return nil
+end
+
 ---@param player LuaPlayer
 ---@param recipes table<string, GRecipe>
 ---@param recipe_table LuaGuiElement
@@ -914,11 +996,20 @@ function recipe_selection.display_recipes(player, recipes, recipe_table)
     local displayed = {}
     vars.rs_displayed_recipes = displayed
 
+    local use_mods_filtering = vars.use_mods_filtering
+    local mods_filter = vars.mods_filter or {}
+
     ---@type {grecipe:GRecipe, recipe:LuaRecipePrototype?, localized:string}[]
     local sorted_list = {}
     for _, grecipe in pairs(recipes) do
         local recipe = gutils.get_recipe_prototype(grecipe.name)
         if (recipe and (not recipe.hidden)) or g.show_hidden or grecipe.virtual_type or grecipe.is_product then
+            if use_mods_filtering then
+                local mod_name = get_recipe_mod(grecipe)
+                if not mod_name or not mods_filter[mod_name] then
+                    goto skip_recipe
+                end
+            end
             displayed[grecipe.name] = grecipe
             if recipe then
                 local localised = grecipe.virtual_type and gutils.get_recipe_name(player, grecipe)
@@ -927,6 +1018,7 @@ function recipe_selection.display_recipes(player, recipes, recipe_table)
             else
                 table.insert(sorted_list, { grecipe = grecipe, localised = gutils.get_recipe_name(player, grecipe) })
             end
+            ::skip_recipe::
         end
     end
     if #sorted_list == 0 then return end

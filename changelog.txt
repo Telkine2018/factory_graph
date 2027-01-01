@@ -9,9 +9,10 @@ Date: 31. 12. 2026.
     - Add global setting to filter machine lists and default machine selection by the player's current surface (physical or remote)
     - Highlight recipes in red in the recipe selection list when not authorized on the current surface or when no machine can craft them
     - Add export and import buttons in the Save graph panel to share graphs as encoded strings
+    - Add Mods tab in Graph settings to filter recipes, items, and fluids by source mod in the recipe selection panel
   Changes:
     - Move the selection checkbox to the first column in the recipe selection list
-    - Split the Graph settings panel into General and Production tabs and remember the selected tab
+    - Split the Graph settings panel into General, Production, and Mods tabs and remember the selected tab
   Optimizations:
     - Speed up translation loading by removing unused description and recipe category dictionaries
 ---------------------------------------------------------------------------------------------------

@@ -184,15 +184,18 @@ function settings_panel.create(player_index)
 
     local general_tab = tabbed_pane.add { type = "tab", caption = { np("general_tab") } }
     local production_tab = tabbed_pane.add { type = "tab", caption = { np("production_tab") } }
+    local mods_tab = tabbed_pane.add { type = "tab", caption = { np("mods_tab") } }
 
     local general_table = tabbed_pane.add { type = "table", column_count = 2, name = "general_table" }
     local production_table = tabbed_pane.add { type = "table", column_count = 2, name = "production_table" }
+    local mods_flow = tabbed_pane.add { type = "flow", direction = "vertical", name = "mods_flow" }
 
     tabbed_pane.add_tab(general_tab, general_table)
     tabbed_pane.add_tab(production_tab, production_table)
+    tabbed_pane.add_tab(mods_tab, mods_flow)
 
     local tab_index = vars.settings_tab_index or 1
-    if tab_index < 1 or tab_index > 2 then
+    if tab_index < 1 or tab_index > 3 then
         tab_index = 1
     end
     tabbed_pane.selected_tab_index = tab_index
@@ -320,6 +323,54 @@ function settings_panel.create(player_index)
     flow.add { type = "label", caption = { np("lab_packs") } }
     local pack_flow = flow.add { type = "table", direction = "horizontal", name = "lab_packs", column_count = 6 }
     set_lab_packs(g, pack_flow)
+
+    mods_flow.add {
+        type = "checkbox",
+        caption = { np("use_mods_filtering") },
+        state = not not vars.use_mods_filtering,
+        name = "use_mods_filtering"
+    }
+
+    mods_flow.add {
+        type = "checkbox",
+        caption = { np("auto_select_mod_on_research") },
+        tooltip = { np("auto_select_mod_on_research_tooltip") },
+        state = not not vars.auto_select_mod_on_research,
+        name = "auto_select_mod_on_research"
+    }
+
+    local scan_mods_btn = mods_flow.add {
+        type = "button",
+        caption = { np("scan_known_recipes_mods") },
+        tooltip = { np("scan_known_recipes_mods_tooltip") }
+    }
+    tools.set_name_handler(scan_mods_btn, np("scan_known_recipes_mods"))
+
+    local mods_scroll = mods_flow.add {
+        type = "scroll-pane",
+        name = "mods_scroll",
+        horizontal_scroll_policy = "never",
+        vertical_scroll_policy = "auto-and-reserve-space"
+    }
+    mods_scroll.style.horizontally_stretchable = true
+    mods_scroll.style.minimal_height = 200
+    mods_scroll.style.maximal_height = 400
+
+    local mods_table = mods_scroll.add { type = "table", column_count = 2, name = "mods_table" }
+    local mods_filter = vars.mods_filter or {}
+    local mod_names = {}
+    for mod_name in pairs(script.active_mods) do
+        table.insert(mod_names, mod_name)
+    end
+    table.sort(mod_names, function(a, b) return string.lower(a) < string.lower(b) end)
+    for _, mod_name in ipairs(mod_names) do
+        mods_table.add {
+            type = "checkbox",
+            state = not not mods_filter[mod_name],
+            tags = { mod_name = mod_name }
+        }
+        mods_table.add { type = "label", caption = { "?", { "mod-name." .. mod_name }, mod_name } }
+    end
 
     local bpanel = frame.add { type = "flow", direction = "horizontal" }
     local b = bpanel.add { type = "button", caption = { np("save") } }
@@ -450,7 +501,8 @@ tools.on_named_event(np("close"), defines.events.on_gui_click,
 local function save(player, frame)
     local general_table = tools.get_child(frame, "general_table")
     local production_table = tools.get_child(frame, "production_table")
-    if not general_table or not production_table then return end
+    local mods_flow = tools.get_child(frame, "mods_flow")
+    if not general_table or not production_table or not mods_flow then return end
 
     local g = gutils.get_graph(player)
 
@@ -490,6 +542,18 @@ local function save(player, frame)
     g.current_layer = tools.signal_to_sprite(signal)
     local vars = tools.get_vars(player)
     vars.filter_machines_by_surface = production_table.filter_machines_by_surface.state
+    vars.use_mods_filtering = mods_flow.use_mods_filtering.state
+    vars.auto_select_mod_on_research = mods_flow.auto_select_mod_on_research.state
+    local mods_table = tools.get_child(mods_flow, "mods_table")
+    if mods_table then
+        local mods_filter = {}
+        for _, child in pairs(mods_table.children) do
+            if child.type == "checkbox" and child.state and child.tags and child.tags.mod_name then
+                mods_filter[child.tags.mod_name --[[@as string]]] = true
+            end
+        end
+        vars.mods_filter = mods_filter
+    end
     g.use_machine_in_inventory = production_table.use_machine_in_inventory.state
     g.manual_mode = general_table.manual_mode.state
     g.preferred_machines = blist_values(production_table.preferred_machines)
@@ -696,6 +760,83 @@ tools.on_event(defines.events.on_gui_selected_tab_changed,
         local player = game.players[e.player_index]
         local vars = tools.get_vars(player)
         vars.settings_tab_index = e.element.selected_tab_index
+    end
+)
+
+tools.on_named_event(np("scan_known_recipes_mods"), defines.events.on_gui_click,
+    ---@param e EventData.on_gui_click
+    function(e)
+        local player = game.players[e.player_index]
+        local frame = player.gui.screen[settings_panel_name]
+        if not frame then return end
+
+        local mods_table = tools.get_child(frame, "mods_table")
+        if not mods_table then return end
+
+        local g = gutils.get_graph(player)
+        local show_hidden = g and g.show_hidden
+        local active_mods = {}
+        for name, recipe in pairs(player.force.recipes) do
+            if recipe.enabled and (show_hidden or not recipe.hidden) then
+                local ok, history = pcall(prototypes.get_history, "recipe", name)
+                if ok and history and history.created then
+                    active_mods[history.created] = true
+                end
+            end
+        end
+
+        for _, child in pairs(mods_table.children) do
+            if child.type == "checkbox" and child.tags and child.tags.mod_name then
+                child.state = not not active_mods[child.tags.mod_name --[[@as string]]]
+            end
+        end
+    end
+)
+
+tools.on_event(defines.events.on_research_finished,
+    ---@param e EventData.on_research_finished
+    function(e)
+        local tech = e.research
+        if not tech or not tech.valid then return end
+
+        local has_recipe = false
+        local effects = tech.prototype.effects
+        if effects then
+            for _, effect in pairs(effects) do
+                if effect.type == "unlock-recipe" then
+                    has_recipe = true
+                    break
+                end
+            end
+        end
+        if not has_recipe then return end
+
+        local ok, history = pcall(prototypes.get_history, "technology", tech.name)
+        local mod_name = ok and history and history.created
+        if not mod_name then return end
+
+        for _, player in pairs(tech.force.players) do
+            local vars = tools.get_vars(player)
+            if vars.auto_select_mod_on_research then
+                if not vars.mods_filter then
+                    vars.mods_filter = {}
+                end
+                vars.mods_filter[mod_name] = true
+
+                local frame = player.gui.screen[settings_panel_name]
+                if frame then
+                    local mods_table = tools.get_child(frame, "mods_table")
+                    if mods_table then
+                        for _, child in pairs(mods_table.children) do
+                            if child.type == "checkbox" and child.tags and child.tags.mod_name == mod_name then
+                                child.state = true
+                                break
+                            end
+                        end
+                    end
+                end
+            end
+        end
     end
 )
 
