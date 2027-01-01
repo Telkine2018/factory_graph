@@ -353,4 +353,56 @@ function virtual_recipes.get_localised_name(player, grecipe)
     return grecipe.name
 end
 
+---@param show_hidden boolean?
+---@return VirtualRecipeDef[]
+function virtual_recipes.get_all(show_hidden)
+    local results = {}
+    local seen = {}
+
+    local function add_def(def)
+        if def and not seen[def.name] then
+            seen[def.name] = true
+            table.insert(results, def)
+        end
+    end
+
+    local pumps = prototypes.get_entity_filtered { { filter = "type", type = "offshore-pump" } }
+    local has_unfiltered_pump = false
+    for _, pump in pairs(pumps) do
+        if show_hidden or not pump.hidden then
+            local filter = get_pump_fluid_filter(pump)
+            if filter then
+                add_def(build_offshore_pump_def(filter.name))
+            else
+                has_unfiltered_pump = true
+            end
+        end
+    end
+    if has_unfiltered_pump then
+        add_def(build_offshore_pump_def("water"))
+    end
+
+    local resources = prototypes.get_entity_filtered { { filter = "type", type = "resource" } }
+    for _, resource in pairs(resources) do
+        if show_hidden or not resource.hidden then
+            add_def(build_resource_def(resource))
+        end
+    end
+
+    local plants = prototypes.get_entity_filtered { { filter = "type", type = "plant" } }
+    for _, plant in pairs(plants) do
+        if show_hidden or not plant.hidden then
+            add_def(build_agriculture_def(plant))
+        end
+    end
+
+    for item_name, item in pairs(prototypes.item) do
+        if (show_hidden or not item.hidden) and item.spoil_result then
+            add_def(build_spoilage_def(item_name))
+        end
+    end
+
+    return results
+end
+
 return virtual_recipes

@@ -6,6 +6,7 @@ local gutils = require("scripts.gutils")
 local drawing = require("scripts.drawing")
 local graph = require("scripts.graph")
 local production = require("scripts.production")
+local virtual_recipes = require("scripts.virtual_recipes")
 
 local debug = tools.debug
 local prefix = commons.prefix
@@ -23,6 +24,8 @@ local recipe_button_style = commons.buttons.recipe
 local label_style_name = prefix .. "_count_label_bottom"
 
 local recipe_selection_frame_name = np("recipe_selection_frame")
+local recipe_picker_frame_name = np("recipe_picker_frame")
+local recipe_picker_backdrop_name = np("recipe_picker_backdrop")
 local cb_name = np("cb")
 
 -- tools.add_panel_name(recipe_selection_frame_name)
@@ -338,22 +341,80 @@ local function name_or_empty_filter(names)
     return { { filter = "name", name = names } }
 end
 
+local history_created_cache = {}
+
 ---@param prototype_type string
 ---@param name string?
 ---@return string?
 local function safe_get_created_mod(prototype_type, name)
     if not name then return nil end
-    local ok, history = pcall(prototypes.get_history, prototype_type, name)
-    if ok and history then
-        return history.created
+    local key = prototype_type .. ":" .. name
+    local cached = history_created_cache[key]
+    if cached ~= nil then
+        return cached ~= false and cached or nil
     end
-    return nil
+    local ok, history = pcall(prototypes.get_history, prototype_type, name)
+    local created = (ok and history and history.created) or false
+    history_created_cache[key] = created
+    return created ~= false and created or nil
+end
+
+---@type table<string, LuaTechnologyPrototype[]>?
+local recipe_to_techs_cache
+
+---@param base_name string?
+---@return LuaTechnologyPrototype[]
+local function get_technologies_for_recipe(base_name)
+    if not base_name then return {} end
+    if not recipe_to_techs_cache then
+        recipe_to_techs_cache = {}
+        for _, tech in pairs(prototypes.technology) do
+            local effects = tech.effects
+            if effects then
+                for _, effect in pairs(effects) do
+                    if effect.type == "unlock-recipe" and effect.recipe then
+                        local list = recipe_to_techs_cache[effect.recipe]
+                        if not list then
+                            list = {}
+                            recipe_to_techs_cache[effect.recipe] = list
+                        end
+                        table.insert(list, tech)
+                    end
+                end
+            end
+        end
+    end
+    return recipe_to_techs_cache[base_name] or {}
+end
+
+local refresh_recipe_picker
+
+---@param player LuaPlayer
+local function close_recipe_picker(player)
+    local picker = player.gui.screen[recipe_picker_frame_name]
+    if picker and picker.valid then
+        picker.destroy()
+    end
+    local backdrop = player.gui.screen[recipe_picker_backdrop_name]
+    if backdrop and backdrop.valid then
+        backdrop.destroy()
+    end
+end
+
+---@param button LuaGuiElement?
+local function clear_choose_recipe_button(button)
+    if not (button and button.valid) then return end
+    button.sprite = nil
+    button.elem_tooltip = nil
+    button.tooltip = { np("choose_recipe_tooltip") }
+    local tags = button.tags or {}
+    tags.recipe_name = nil
+    button.tags = tags
 end
 
 ---@param g Graph
 ---@param flow LuaGuiElement
 local function update_choose_filters(g, flow)
-    local choose_recipe = flow.choose_recipe
     local choose_item = flow.choose_item
     local choose_fluid = flow.choose_fluid
 
@@ -371,9 +432,6 @@ local function update_choose_filters(g, flow)
 
     if not g.show_only_researched then
         if use_mods_filtering then
-            if choose_recipe then
-                choose_recipe.elem_filters = (not g.show_hidden) and { { filter = "hidden", invert = true, mode = "and" } } or nil
-            end
             if choose_item then
                 local item_names = {}
                 for iname, proto in pairs(prototypes.item) do
@@ -393,15 +451,15 @@ local function update_choose_filters(g, flow)
                 choose_fluid.elem_filters = name_or_empty_filter(fluid_names)
             end
         else
-            if choose_recipe then
-                choose_recipe.elem_filters = (not g.show_hidden) and { { filter = "hidden", invert = true, mode = "and" } } or nil
-            end
             if choose_item then
                 choose_item.elem_filters = nil
             end
             if choose_fluid then
                 choose_fluid.elem_filters = nil
             end
+        end
+        if g.player and refresh_recipe_picker then
+            refresh_recipe_picker(g.player)
         end
         return
     end
@@ -501,9 +559,8 @@ local function update_choose_filters(g, flow)
     if choose_fluid then
         choose_fluid.elem_filters = name_or_empty_filter(fluid_names)
     end
-    if choose_recipe then
-        choose_recipe.elem_filters = nil
-        choose_recipe.elem_filters = { { filter = "hidden", invert = true } }
+    if g.player and refresh_recipe_picker then
+        refresh_recipe_picker(g.player)
     end
 end
 
@@ -573,7 +630,14 @@ function recipe_selection.open(g, options)
 
     local label                                = flow1.add { type = "label", caption = { np("choose_recipe") } }
     label.style.top_padding                    = 7
-    local b                                    = flow1.add { type = "choose-elem-button", elem_type = "recipe", name = "choose_recipe" }
+    local b                                    = flow1.add {
+        type = "sprite-button",
+        name = "choose_recipe",
+        style = "slot_button",
+        mouse_button_filter = { "left", "right" },
+        tooltip = { np("choose_recipe_tooltip") }
+    }
+    b.style.size                               = 40
     tools.set_name_handler(b, np("choose_recipe"))
 
     local signal
@@ -749,6 +813,20 @@ local function do_search_text(player)
                 end
             end
         end
+        for _, def in pairs(virtual_recipes.get_all(g.show_hidden)) do
+            local loc = virtual_recipes.get_localised_name(player, {
+                name = def.name,
+                virtual_type = def.virtual_type,
+                virtual_entity = def.virtual_entity,
+                virtual_fluid = def.virtual_fluid
+            } --[[@as GRecipe]])
+            if type(loc) == "string" and string.find(string.lower(loc), text, 1, true) then
+                local grecipe = graph.get_or_create_recipe(g, def.name, true)
+                if grecipe then
+                    recipes[def.name] = grecipe
+                end
+            end
+        end
     end
     if g.show_only_researched then
         recipes = gutils.filter_enabled_recipe(recipes)
@@ -781,8 +859,10 @@ tools.on_named_event(np("search_button"), defines.events.on_gui_click,
 )
 
 tools.on_event(defines.events.on_gui_confirmed, function(e)
-    local player = game.players[e.player_index]
-    do_search_text(player)
+    if e.element and e.element.valid and e.element.name == np("search_field") then
+        local player = game.players[e.player_index]
+        do_search_text(player)
+    end
 end)
 
 tools.on_named_event(np("product_button"), defines.events.on_gui_click,
@@ -926,6 +1006,7 @@ tools.on_named_event(cb_name, defines.events.on_gui_checked_state_changed,
 ---@param player_index integer|uint32
 function recipe_selection.close(player_index)
     local player = game.players[player_index]
+    close_recipe_picker(player)
 
     local frame = player.gui.screen[recipe_selection_frame_name]
     if frame then
@@ -1004,7 +1085,7 @@ function recipe_selection.display_recipes(player, recipes, recipe_table)
     for _, grecipe in pairs(recipes) do
         local recipe = gutils.get_recipe_prototype(grecipe.name)
         if (recipe and (not recipe.hidden)) or g.show_hidden or grecipe.virtual_type or grecipe.is_product then
-            if use_mods_filtering then
+            if use_mods_filtering and not grecipe.virtual_type then
                 local mod_name = get_recipe_mod(grecipe)
                 if not mod_name or not mods_filter[mod_name] then
                     goto skip_recipe
@@ -1027,6 +1108,23 @@ function recipe_selection.display_recipes(player, recipes, recipe_table)
 
     local img_arrow = commons.prefix .. "_arrow"
     local current_surface = gutils.get_real_surface(player)
+    local search_surface = (current_surface and current_surface.valid) and current_surface or nil
+    local force = player.force --[[@as LuaForce]]
+    local machine_available_cache = {}
+
+    ---@param machine_name string
+    ---@return boolean
+    local function is_machine_available(machine_name)
+        local cached = machine_available_cache[machine_name]
+        if cached ~= nil then
+            return cached
+        end
+        local avail = (not g.show_only_researched)
+            or machinedb.is_machine_enabled(force, machine_name)
+            or (search_surface ~= nil and search_surface.count_entities_filtered { name = machine_name, limit = 1 } > 0)
+        machine_available_cache[machine_name] = avail
+        return avail
+    end
 
     for _, recipe_element in pairs(sorted_list) do
         local recipe_col1 = recipe_table.add { type = "flow", direction = "horizontal" }
@@ -1166,7 +1264,13 @@ function recipe_selection.display_recipes(player, recipes, recipe_table)
 
             local tooltip = { "", table.concat(tooltip_builder), "\n", { np("time") }, ":", tostring(recipe.energy), "s " }
 
-            local machines = gutils.filter_machines_by_surface(player, machinedb.get_machines_for_recipe(recipe_name))
+            local raw_machines = gutils.filter_machines_by_surface(player, machinedb.get_machines_for_recipe(recipe_name))
+            local machines = {}
+            for _, m in pairs(raw_machines) do
+                if is_machine_available(m.name) then
+                    table.insert(machines, m)
+                end
+            end
             local has_machine = #machines > 0
             local is_authorized = gutils.is_authorized_on_surface(recipe, current_surface)
 
@@ -1191,10 +1295,7 @@ function recipe_selection.display_recipes(player, recipes, recipe_table)
 
             local technologies = {}
             if not grecipe.virtual_type then
-                technologies = prototypes.get_technology_filtered({ {
-                    filter = "unlocks-recipe",
-                    recipe = gutils.get_recipe_base_name(recipe_name)
-                } })
+                technologies = get_technologies_for_recipe(gutils.get_recipe_base_name(recipe_name))
             end
             if #technologies > 0 then
                 for _, tech in pairs(technologies) do
@@ -1443,27 +1544,483 @@ tools.on_gui_click(np("goto"),
     end)
 
 
-tools.on_named_event(np("choose_recipe"), defines.events.on_gui_elem_changed,
-    ---@param e EventData.on_gui_elem_changed
+---@param def VirtualRecipeDef
+---@return string?
+local function get_virtual_recipe_mod(def)
+    if def.virtual_type == "spoilage" then
+        if def.virtual_entity and prototypes.item[def.virtual_entity] then
+            return safe_get_created_mod("item", def.virtual_entity)
+        end
+    elseif def.virtual_type == "offshore-pump" then
+        if def.virtual_entity and prototypes.fluid[def.virtual_entity] then
+            return safe_get_created_mod("fluid", def.virtual_entity)
+        end
+    elseif def.virtual_entity then
+        if prototypes.entity[def.virtual_entity] then
+            return safe_get_created_mod("entity", def.virtual_entity)
+        elseif prototypes.item[def.virtual_entity] then
+            return safe_get_created_mod("item", def.virtual_entity)
+        elseif prototypes.tile[def.virtual_entity] then
+            return safe_get_created_mod("tile", def.virtual_entity)
+        end
+    end
+    return nil
+end
+
+---@param def VirtualRecipeDef
+---@return LuaGroup?, LuaGroup?, string
+local function get_virtual_recipe_group(def)
+    if def.products and #def.products > 0 then
+        local p = def.products[1]
+        local proto = (p.type == "item" and prototypes.item[p.name]) or (p.type == "fluid" and prototypes.fluid[p.name])
+        if proto and proto.group and proto.subgroup then
+            return proto.group, proto.subgroup, proto.order or def.name
+        end
+    end
+    local fallback_group = prototypes.item_group["other"] or prototypes.item_group["production"]
+    if not fallback_group then
+        for _, grp in pairs(prototypes.item_group) do
+            fallback_group = grp
+            break
+        end
+    end
+    local fallback_subgroup = prototypes.item_subgroup["other"]
+    if not fallback_subgroup and fallback_group then
+        for _, sub in pairs(fallback_group.subgroups) do
+            fallback_subgroup = sub
+            break
+        end
+    end
+    return fallback_group, fallback_subgroup, def.name
+end
+
+---@param name string
+---@param is_virtual boolean?
+---@param def VirtualRecipeDef?
+---@return string sprite, ElemID? elem_tooltip
+local function get_picker_recipe_visual(name, is_virtual, def)
+    local sprite = prefix .. "_recipe-symbol"
+    local elem_tooltip = nil
+
+    if is_virtual and def then
+        if def.virtual_type == "offshore-pump" then
+            sprite = "fluid/" .. def.virtual_entity
+            elem_tooltip = { type = "fluid", name = def.virtual_entity }
+        elseif def.virtual_type == "spoilage" then
+            sprite = "item/" .. def.virtual_entity
+            elem_tooltip = { type = "item", name = def.virtual_entity }
+        elseif def.virtual_entity then
+            sprite = "entity/" .. def.virtual_entity
+            elem_tooltip = { type = "entity", name = def.virtual_entity }
+        end
+    else
+        local base_name = gutils.get_recipe_base_name(name)
+        sprite = "recipe/" .. base_name
+        elem_tooltip = { type = "recipe", name = base_name }
+    end
+
+    if not helpers.is_valid_sprite_path(sprite) then
+        if is_virtual and def and def.products and #def.products > 0 then
+            local p = def.products[1]
+            local alt = p.type .. "/" .. p.name
+            if helpers.is_valid_sprite_path(alt) then
+                sprite = alt
+            else
+                sprite = prefix .. "_recipe-symbol"
+            end
+        else
+            sprite = prefix .. "_recipe-symbol"
+        end
+    end
+    return sprite, elem_tooltip
+end
+
+---@param player LuaPlayer
+---@param g Graph
+---@param search_text string
+---@return {group:LuaGroup, subgroups:{subgroup:LuaGroup, entries:table[]}[]}[]
+local function collect_picker_groups(player, g, search_text)
+    local player_index = player.index
+    ---@cast player_index integer
+    local vars = tools.get_vars(player)
+    local use_mods_filtering = vars and vars.use_mods_filtering
+    local mods_filter = (vars and vars.mods_filter) or {}
+    local excluded_categories = g.excluded_categories or {}
+    local excluded_subgroups = g.excluded_subgroups or {}
+    local query = string.lower(search_text or "")
+
+    local group_map = {}
+
+    local function add_entry(group, subgroup, entry)
+        if not group or not subgroup then return end
+        local gbucket = group_map[group.name]
+        if not gbucket then
+            gbucket = { group = group, subgroups = {} }
+            group_map[group.name] = gbucket
+        end
+        local sbucket = gbucket.subgroups[subgroup.name]
+        if not sbucket then
+            sbucket = { subgroup = subgroup, entries = {} }
+            gbucket.subgroups[subgroup.name] = sbucket
+        end
+        table.insert(sbucket.entries, entry)
+    end
+
+    for name, recipe in pairs(player.force.recipes) do
+        if (not g.show_only_researched or recipe.enabled)
+            and (g.show_hidden or not recipe.hidden)
+            and recipe.subgroup.name ~= "parameters"
+            and not string.match(name, "^parameter%-")
+            and not excluded_categories[recipe.categories[1]]
+            and not excluded_subgroups[recipe.subgroup.name] then
+            if use_mods_filtering then
+                local mod_name = safe_get_created_mod("recipe", name)
+                if not mod_name or not mods_filter[mod_name] then
+                    goto skip_normal
+                end
+            end
+            local loc = translations.get_recipe_name(player_index, name)
+            local search_str = (type(loc) == "string" and loc ~= "") and loc or name
+            if query == "" or string.find(string.lower(search_str), query, 1, true) then
+                local sprite, elem_tooltip = get_picker_recipe_visual(name, false, nil)
+                add_entry(recipe.group, recipe.subgroup, {
+                    name = name,
+                    order = recipe.order or name,
+                    sprite = sprite,
+                    elem_tooltip = elem_tooltip,
+                    tooltip = recipe.localised_name,
+                    is_virtual = false,
+                    enabled = recipe.enabled
+                })
+            end
+        end
+        ::skip_normal::
+    end
+
+    for _, def in pairs(virtual_recipes.get_all(g.show_hidden)) do
+        if use_mods_filtering then
+            local mod_name = get_virtual_recipe_mod(def)
+            if not mod_name or not mods_filter[mod_name] then
+                goto skip_virtual
+            end
+        end
+        local grp, sub, order = get_virtual_recipe_group(def)
+        if grp and sub and sub.name ~= "parameters" and not string.match(def.name, "/parameter%-") and not excluded_subgroups[sub.name] then
+            local loc = virtual_recipes.get_localised_name(player, {
+                name = def.name,
+                virtual_type = def.virtual_type,
+                virtual_entity = def.virtual_entity,
+                virtual_fluid = def.virtual_fluid
+            } --[[@as GRecipe]])
+            local search_str = (type(loc) == "string" and loc ~= "") and loc or (def.virtual_entity or def.name)
+            if query == "" or string.find(string.lower(search_str), query, 1, true) then
+                local sprite, elem_tooltip = get_picker_recipe_visual(def.name, true, def)
+                add_entry(grp, sub, {
+                    name = def.name,
+                    order = order,
+                    sprite = sprite,
+                    elem_tooltip = elem_tooltip,
+                    tooltip = loc,
+                    is_virtual = true,
+                    enabled = true
+                })
+            end
+        end
+        ::skip_virtual::
+    end
+
+    local sorted_groups = {}
+    for _, gbucket in pairs(group_map) do
+        local sorted_subgroups = {}
+        for _, sbucket in pairs(gbucket.subgroups) do
+            table.sort(sbucket.entries, function(a, b)
+                if a.order == b.order then
+                    return a.name < b.name
+                end
+                return a.order < b.order
+            end)
+            table.insert(sorted_subgroups, sbucket)
+        end
+        table.sort(sorted_subgroups, function(a, b)
+            if a.subgroup.order == b.subgroup.order then
+                return a.subgroup.name < b.subgroup.name
+            end
+            return a.subgroup.order < b.subgroup.order
+        end)
+        table.insert(sorted_groups, { group = gbucket.group, subgroups = sorted_subgroups })
+    end
+    table.sort(sorted_groups, function(a, b)
+        if a.group.order == b.group.order then
+            return a.group.name < b.group.name
+        end
+        return a.group.order < b.group.order
+    end)
+
+    return sorted_groups
+end
+
+---@param player LuaPlayer
+---@param selected_group_name string?
+refresh_recipe_picker = function(player, selected_group_name)
+    local picker = player.gui.screen[recipe_picker_frame_name]
+    if not (picker and picker.valid) then return end
+
+    local g = gutils.get_graph(player)
+    if not g then return end
+
+    local search_field = tools.get_child(picker, np("recipe_picker_search"))
+    local group_table = tools.get_child(picker, "recipe_picker_groups")
+    local scroll = tools.get_child(picker, "recipe_picker_scroll")
+    if not (group_table and scroll) then return end
+
+    local search_text = (search_field and search_field.valid) and search_field.text or ""
+    local groups = collect_picker_groups(player, g, search_text)
+
+    local vars = tools.get_vars(player)
+    local active_group_name = selected_group_name or vars.rs_picker_group
+    local active_group = nil
+    for _, gdata in ipairs(groups) do
+        if gdata.group.name == active_group_name then
+            active_group = gdata
+            break
+        end
+    end
+    if not active_group then
+        active_group = groups[1]
+    end
+    vars.rs_picker_group = active_group and active_group.group.name or nil
+
+    group_table.clear()
+    for _, gdata in ipairs(groups) do
+        local grp = gdata.group
+        local gsprite = "item-group/" .. grp.name
+        if not helpers.is_valid_sprite_path(gsprite) then
+            gsprite = "utility/questionmark"
+        end
+        local is_selected = active_group and (grp.name == active_group.group.name)
+        local gb = group_table.add {
+            type = "sprite-button",
+            sprite = gsprite,
+            tooltip = grp.localised_name,
+            style = is_selected and "flib_selected_slot_button_default" or "flib_slot_button_default",
+            mouse_button_filter = { "left" }
+        }
+        gb.style.size = 64
+        tools.set_name_handler(gb, np("recipe_picker_group"), { group_name = grp.name })
+    end
+
+    scroll.clear()
+    if not active_group then
+        scroll.add { type = "label", caption = { np("no_recipes_found") } }
+        return
+    end
+
+    local grid_flow = scroll.add { type = "flow", direction = "vertical" }
+    grid_flow.style.vertical_spacing = 2
+
+    local columns = 10
+    for _, sbucket in ipairs(active_group.subgroups) do
+        local sub_table = grid_flow.add { type = "table", column_count = columns }
+        sub_table.style.horizontal_spacing = 2
+        sub_table.style.vertical_spacing = 2
+        sub_table.style.bottom_margin = 0
+        for _, entry in ipairs(sbucket.entries) do
+            local rb = sub_table.add {
+                type = "sprite-button",
+                sprite = entry.sprite,
+                style = entry.enabled and "flib_slot_button_default" or "flib_slot_button_red",
+                mouse_button_filter = { "left" },
+                elem_tooltip = entry.elem_tooltip,
+                tooltip = entry.elem_tooltip and nil or entry.tooltip
+            }
+            rb.style.size = 40
+            tools.set_name_handler(rb, np("recipe_picker_item"), {
+                recipe_name = entry.name,
+                sprite = entry.sprite,
+                is_virtual = entry.is_virtual
+            })
+        end
+        local remainder = #sbucket.entries % columns
+        if remainder > 0 then
+            for _ = 1, (columns - remainder) do
+                local empty_slot = sub_table.add {
+                    type = "sprite-button",
+                    style = "flib_slot_button_default",
+                    ignored_by_interaction = true
+                }
+                empty_slot.style.size = 40
+            end
+        end
+    end
+end
+
+---@param player LuaPlayer
+local function open_recipe_picker(player)
+    if player.gui.screen[recipe_picker_frame_name] then
+        close_recipe_picker(player)
+        return
+    end
+
+    local backdrop = player.gui.screen.add {
+        type = "empty-widget",
+        name = recipe_picker_backdrop_name
+    }
+    backdrop.location = { 0, 0 }
+    local res = player.display_resolution
+    local scale = player.display_scale or 1
+    backdrop.style.width = math.ceil(res.width / scale)
+    backdrop.style.height = math.ceil(res.height / scale)
+    tools.set_name_handler(backdrop, np("recipe_picker_backdrop"))
+
+    ---@type Params.create_standard_panel
+    local params = {
+        panel_name = recipe_picker_frame_name,
+        title = { np("choose_recipe_title") },
+        create_inner_frame = true,
+        close_button_name = np("recipe_picker_close"),
+        close_button_tooltip = { np("close-tooltip") },
+        is_draggable = true
+    }
+    local picker, inner = tools.create_standard_panel(player, params)
+    picker.style.minimal_width = 440
+
+    local search_flow = inner.add { type = "flow", direction = "horizontal" }
+    search_flow.style.bottom_margin = 6
+    search_flow.style.vertical_align = "center"
+    search_flow.add { type = "label", caption = { np("search-text") } }
+    local search_field = search_flow.add {
+        type = "textfield",
+        name = np("recipe_picker_search"),
+        clear_and_focus_on_right_click = true
+    }
+    search_field.style.horizontally_stretchable = true
+    search_field.style.left_margin = 6
+    tools.set_name_handler(search_field, np("recipe_picker_search"))
+
+    local group_panel = inner.add {
+        type = "frame",
+        style = "inside_deep_frame",
+        direction = "vertical"
+    }
+    group_panel.style.horizontally_stretchable = true
+    group_panel.style.padding = 4
+    group_panel.style.bottom_margin = 6
+
+    local group_table = group_panel.add { type = "table", column_count = 6, name = "recipe_picker_groups" }
+    group_table.style.horizontal_spacing = 2
+    group_table.style.vertical_spacing = 2
+
+    local recipe_panel = inner.add {
+        type = "frame",
+        style = "inside_deep_frame",
+        direction = "vertical"
+    }
+    recipe_panel.style.horizontally_stretchable = true
+    recipe_panel.style.padding = 4
+
+    local scroll = recipe_panel.add {
+        type = "scroll-pane",
+        name = "recipe_picker_scroll",
+        horizontal_scroll_policy = "never",
+        vertical_scroll_policy = "auto"
+    }
+    scroll.style.minimal_height = 240
+    scroll.style.maximal_height = 400
+    scroll.style.minimal_width = 416
+
+    refresh_recipe_picker(player)
+
+    local rs_frame = player.gui.screen[recipe_selection_frame_name]
+    if rs_frame and rs_frame.valid and rs_frame.location then
+        picker.location = { rs_frame.location.x + 20, rs_frame.location.y + 80 }
+    else
+        picker.force_auto_center()
+    end
+    search_field.focus()
+end
+
+tools.on_named_event(np("recipe_picker_backdrop"), defines.events.on_gui_click,
+    ---@param e EventData.on_gui_click
     function(e)
         local player = game.players[e.player_index]
-        if not e.element.valid then return end
+        close_recipe_picker(player)
+    end)
 
-        e.element.parent.choose_item.elem_value = nil
-        e.element.parent.choose_fluid.elem_value = nil
+tools.on_gui_click(np("recipe_picker_close"),
+    ---@param e EventData.on_gui_click
+    function(e)
+        local player = game.players[e.player_index]
+        close_recipe_picker(player)
+    end)
 
-        local name = e.element.elem_value
-        ---@cast name string
-        if not name then
-            recipe_selection.show_recipes(player, {})
-            return
+tools.on_named_event(np("recipe_picker_search"), defines.events.on_gui_text_changed,
+    ---@param e EventData.on_gui_text_changed
+    function(e)
+        local player = game.players[e.player_index]
+        refresh_recipe_picker(player)
+    end)
+
+tools.on_named_event(np("recipe_picker_group"), defines.events.on_gui_click,
+    ---@param e EventData.on_gui_click
+    function(e)
+        local player = game.players[e.player_index]
+        local group_name = e.element.tags and e.element.tags.group_name --[[@as string?]]
+        if group_name then
+            refresh_recipe_picker(player, group_name)
         end
+    end)
+
+tools.on_named_event(np("recipe_picker_item"), defines.events.on_gui_click,
+    ---@param e EventData.on_gui_click
+    function(e)
+        local player = game.players[e.player_index]
+        local tags = e.element.tags
+        local recipe_name = tags and tags.recipe_name --[[@as string?]]
+        if not recipe_name then return end
+
+        local frame = player.gui.screen[recipe_selection_frame_name]
+        if frame and frame.valid then
+            local choose_recipe = tools.get_child(frame, "choose_recipe")
+            local choose_item = tools.get_child(frame, "choose_item")
+            local choose_fluid = tools.get_child(frame, "choose_fluid")
+            if choose_item then choose_item.elem_value = nil end
+            if choose_fluid then choose_fluid.elem_value = nil end
+            if choose_recipe and choose_recipe.valid then
+                choose_recipe.sprite = tags.sprite --[[@as string?]]
+                choose_recipe.elem_tooltip = e.element.elem_tooltip
+                choose_recipe.tooltip = e.element.elem_tooltip and nil or e.element.tooltip
+                local btn_tags = choose_recipe.tags or {}
+                btn_tags.recipe_name = recipe_name
+                choose_recipe.tags = btn_tags
+            end
+        end
+
+        close_recipe_picker(player)
+
         local g = gutils.get_graph(player)
-        local grecipe = graph.get_or_create_recipe(g, name, true)
+        local grecipe = graph.get_or_create_recipe(g, recipe_name, true)
         if grecipe then
             recipe_selection.show_recipes(player, { grecipe })
         else
             recipe_selection.show_recipes(player, {})
+        end
+    end)
+
+tools.on_named_event(np("choose_recipe"), defines.events.on_gui_click,
+    ---@param e EventData.on_gui_click
+    function(e)
+        local player = game.players[e.player_index]
+        if not e.element.valid then return end
+
+        if e.button == defines.mouse_button_type.right then
+            clear_choose_recipe_button(e.element)
+            close_recipe_picker(player)
+            recipe_selection.show_recipes(player, {})
+            return
+        end
+
+        if e.button == defines.mouse_button_type.left then
+            open_recipe_picker(player)
         end
     end)
 
@@ -1544,9 +2101,13 @@ function recipe_selection.process_query(player, product_name, action)
                     ::skip::
                 end
             elseif action == 3 then
-                recipes = gproduct.ingredient_of
+                for k, v in pairs(gproduct.ingredient_of) do
+                    recipes[k] = v
+                end
             elseif action == 4 then
-                recipes = gproduct.product_of
+                for k, v in pairs(gproduct.product_of) do
+                    recipes[k] = v
+                end
             elseif action == 5 then
                 for _, grecipe in pairs(gproduct.ingredient_of) do
                     if g.selection[grecipe.name] then
@@ -1557,6 +2118,14 @@ function recipe_selection.process_query(player, product_name, action)
                     if g.selection[grecipe.name] then
                         recipes[grecipe.name] = grecipe
                     end
+                end
+            end
+        end
+        if (not action or action == 1 or action == 3 or action == 4) and graph.get_virtual_recipes_for_product then
+            local vrecipes = graph.get_virtual_recipes_for_product(g, product_name, action or 1)
+            for rname, grecipe in pairs(vrecipes) do
+                if not recipes[rname] then
+                    recipes[rname] = grecipe
                 end
             end
         end
@@ -1596,7 +2165,7 @@ tools.on_named_event(np("choose_item"), defines.events.on_gui_elem_changed,
         local player = game.players[e.player_index]
         if not e.element.valid then return end
 
-        e.element.parent.choose_recipe.elem_value = nil
+        clear_choose_recipe_button(e.element.parent.choose_recipe)
         e.element.parent.choose_fluid.elem_value = nil
 
         local name = e.element.elem_value
@@ -1618,7 +2187,7 @@ tools.on_named_event(np("choose_fluid"), defines.events.on_gui_elem_changed,
         local player = game.players[e.player_index]
         if not e.element.valid then return end
 
-        e.element.parent.choose_recipe.elem_value = nil
+        clear_choose_recipe_button(e.element.parent.choose_recipe)
         e.element.parent.choose_item.elem_value = nil
 
         local name = e.element.elem_value
@@ -2009,6 +2578,8 @@ tools.on_configuration_changed(
     function()
         for _, player in pairs(game.players) do
             tools.close_panel(player, recipe_selection_frame_name)
+            tools.close_panel(player, recipe_picker_frame_name)
+            tools.close_panel(player, recipe_picker_backdrop_name)
         end
     end)
 

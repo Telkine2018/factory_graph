@@ -154,6 +154,44 @@ local function set_lab_packs(g, pack_flow)
     add_pack_button(pack_flow, all_packs)
 end
 
+---@param player LuaPlayer
+---@return {[string]:boolean}
+local function get_known_recipe_mods(player)
+    local mod_has_planet = {}
+    local mod_has_surface = {}
+    if game and game.planets then
+        for planet_name, planet in pairs(game.planets) do
+            local ok, history = pcall(prototypes.get_history, "planet", planet_name)
+            if not ok or not history then
+                ok, history = pcall(prototypes.get_history, "space-location", planet_name)
+            end
+            if ok and history and history.created then
+                local mod_name = history.created
+                mod_has_planet[mod_name] = true
+                if planet.surface and planet.surface.valid then
+                    mod_has_surface[mod_name] = true
+                end
+            end
+        end
+    end
+
+    local g = gutils.get_graph(player)
+    local show_hidden = g and g.show_hidden
+    local active_mods = {}
+    for name, recipe in pairs(player.force.recipes) do
+        if recipe.enabled and (show_hidden or not recipe.hidden) then
+            local ok, history = pcall(prototypes.get_history, "recipe", name)
+            if ok and history and history.created then
+                local mod_name = history.created
+                if not mod_has_planet[mod_name] or mod_has_surface[mod_name] then
+                    active_mods[mod_name] = true
+                end
+            end
+        end
+    end
+    return active_mods
+end
+
 ---@param player_index integer
 function settings_panel.create(player_index)
     local player = game.players[player_index]
@@ -357,7 +395,7 @@ function settings_panel.create(player_index)
     mods_scroll.style.maximal_height = 400
 
     local mods_table = mods_scroll.add { type = "table", column_count = 2, name = "mods_table" }
-    local mods_filter = vars.mods_filter or {}
+    local mods_filter = vars.mods_filter or get_known_recipe_mods(player)
     local mod_names = {}
     for mod_name in pairs(script.active_mods) do
         table.insert(mod_names, mod_name)
@@ -773,17 +811,7 @@ tools.on_named_event(np("scan_known_recipes_mods"), defines.events.on_gui_click,
         local mods_table = tools.get_child(frame, "mods_table")
         if not mods_table then return end
 
-        local g = gutils.get_graph(player)
-        local show_hidden = g and g.show_hidden
-        local active_mods = {}
-        for name, recipe in pairs(player.force.recipes) do
-            if recipe.enabled and (show_hidden or not recipe.hidden) then
-                local ok, history = pcall(prototypes.get_history, "recipe", name)
-                if ok and history and history.created then
-                    active_mods[history.created] = true
-                end
-            end
-        end
+        local active_mods = get_known_recipe_mods(player)
 
         for _, child in pairs(mods_table.children) do
             if child.type == "checkbox" and child.tags and child.tags.mod_name then
