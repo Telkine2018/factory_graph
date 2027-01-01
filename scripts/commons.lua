@@ -18,7 +18,7 @@ local commons = {
     unresearched_symbol_name = prefix .. "-unresearched-symbol",
     product_selector_name = prefix .. "-product-selector",
 
-    selector_size = 0.1,
+    selector_size = 0.12,
     grid_size = 3,
 
     ingredient_and_product_selection = "ingredient_and_product",

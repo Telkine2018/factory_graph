@@ -14,7 +14,7 @@ Date: 31. 12. 2026.
     - Check that at least one planet surface exists for planet-adding mods when initializing the mods list or selecting mods from known recipes
   Changes:
     - Move the selection checkbox to the first column in the recipe selection list
-    - Split the Graph settings panel into General, Production, and Mods tabs and remember the selected tab
+    - Split the Graph settings panel into General, Prodution, and Mods tabs and remember the selected tab
     - Filter machine selection buttons in the recipe list by machine availability when "Only researched" is enabled
   Optimizations:
     - Speed up translation loading by removing unused description and recipe category dictionaries
