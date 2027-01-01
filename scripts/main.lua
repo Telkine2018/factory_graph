@@ -671,6 +671,9 @@ tools.on_configuration_changed(
             create_player_button(player)
 
             local vars = tools.get_vars(player)
+            local has_command = player.gui.left[command.frame_name] ~= nil
+            tools.close_panels(player)
+            tools.close_panel(player, prefix .. "-product-panel.frame")
 
             ---@type Graph
             local g = vars.graph
@@ -681,9 +684,6 @@ tools.on_configuration_changed(
                 if not g.color_index then
                     g.color_index = 0
                 end
-                local has_command = player.gui.left[command.frame_name] ~= nil
-                tools.close_panels(player)
-                tools.close_panel(player, prefix .. "-product-panel.frame")
                 if has_command then
                     command.open(player)
                 end

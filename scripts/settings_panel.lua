@@ -176,8 +176,28 @@ function settings_panel.create(player_index)
         create_inner_frame   = true
     }
     local frame, inner_frame = tools.create_standard_panel(player, params)
+    local vars = tools.get_vars(player)
 
-    local flow = inner_frame.add { type = "table", column_count = 2, name = "field_table" }
+    local tabbed_pane = inner_frame.add { type = "tabbed-pane", name = np("tabbed_pane") }
+    tabbed_pane.style.vertically_stretchable = true
+    tabbed_pane.style.horizontally_stretchable = true
+
+    local general_tab = tabbed_pane.add { type = "tab", caption = { np("general_tab") } }
+    local production_tab = tabbed_pane.add { type = "tab", caption = { np("production_tab") } }
+
+    local general_table = tabbed_pane.add { type = "table", column_count = 2, name = "general_table" }
+    local production_table = tabbed_pane.add { type = "table", column_count = 2, name = "production_table" }
+
+    tabbed_pane.add_tab(general_tab, general_table)
+    tabbed_pane.add_tab(production_tab, production_table)
+
+    local tab_index = vars.settings_tab_index or 1
+    if tab_index < 1 or tab_index > 2 then
+        tab_index = 1
+    end
+    tabbed_pane.selected_tab_index = tab_index
+
+    local flow = general_table
 
     flow.add { type = "label", caption = { np("grid-size") } }
     flow.add { type = "textfield", numeric = true, text = tostring(g.grid_size), name = "grid_size" }
@@ -242,10 +262,11 @@ function settings_panel.create(player_index)
     flow.add { type = "label", caption = { np("manual_mode") } }
     flow.add { type = "checkbox", state = not not g.manual_mode, name = "manual_mode" }
 
+    flow = production_table
+
     flow.add { type = "label", caption = { np("use_machine_in_inventory") } }
     flow.add { type = "checkbox", state = not not g.use_machine_in_inventory, name = "use_machine_in_inventory" }
 
-    local vars = tools.get_vars(player)
     flow.add { type = "label", caption = { np("filter_machines_by_surface") } }
     flow.add { type = "checkbox", state = not not vars.filter_machines_by_surface, name = "filter_machines_by_surface",
         tooltip = { np("filter_machines_by_surface_tooltip") } }
@@ -427,32 +448,33 @@ tools.on_named_event(np("close"), defines.events.on_gui_click,
 ---@param player LuaPlayer
 ---@param frame LuaGuiElement
 local function save(player, frame)
-    local field_table = tools.get_child(frame, "field_table")
-    if not field_table then return end
+    local general_table = tools.get_child(frame, "general_table")
+    local production_table = tools.get_child(frame, "production_table")
+    if not general_table or not production_table then return end
 
     local g = gutils.get_graph(player)
 
-    local grid_size_value = tonumber(field_table.grid_size.text)
+    local grid_size_value = tonumber(general_table.grid_size.text)
     if not grid_size_value or grid_size_value < 2 or grid_size_value > 10 then
         player.print({ np("invalid_grid_size") })
         return
     end
 
-    local line_gap_value = tonumber(field_table.line_gap.text)
+    local line_gap_value = tonumber(general_table.line_gap.text)
     if not line_gap_value or line_gap_value < 0.08 or line_gap_value > 1 then
         player.print({ np("invalid_line_gap") })
         return
     end
 
     local need_selection_change
-    local show_hidden_change = field_table.show_hidden.state ~= g.show_hidden
+    local show_hidden_change = general_table.show_hidden.state ~= g.show_hidden
 
-    local always_use_full_selection = field_table.always_use_full_selection.state
-    g.autosave_on_graph_switching = field_table.autosave_on_graph_switching.state
-    g.layout_on_selection = field_table["layout-on-selection"].state
-    g.graph_zoom_level = tonumber(field_table.graph_zoom_level.text)
-    g.show_only_researched = field_table.show_only_researched.state
-    g.show_hidden = field_table.show_hidden.state
+    local always_use_full_selection = general_table.always_use_full_selection.state
+    g.autosave_on_graph_switching = general_table.autosave_on_graph_switching.state
+    g.layout_on_selection = general_table["layout-on-selection"].state
+    g.graph_zoom_level = tonumber(general_table.graph_zoom_level.text)
+    g.show_only_researched = general_table.show_only_researched.state
+    g.show_hidden = general_table.show_hidden.state
     if grid_size_value ~= g.grid_size or line_gap_value ~= g.line_gap then
         g.grid_size = grid_size_value
         g.line_gap = line_gap_value
@@ -464,22 +486,22 @@ local function save(player, frame)
         g.always_use_full_selection = always_use_full_selection
     end
 
-    local signal = field_table.current_layer.elem_value --[[@as SignalID]]
+    local signal = general_table.current_layer.elem_value --[[@as SignalID]]
     g.current_layer = tools.signal_to_sprite(signal)
     local vars = tools.get_vars(player)
-    vars.filter_machines_by_surface = field_table.filter_machines_by_surface.state
-    g.use_machine_in_inventory = field_table.use_machine_in_inventory.state
-    g.manual_mode = field_table.manual_mode.state
-    g.preferred_machines = blist_values(field_table.preferred_machines)
-    g.preferred_modules = blist_values(field_table.preferred_modules)
-    g.lab_packs = blist_values(field_table.lab_packs)
-    g.preferred_beacon = tools.signal_to_id(field_table.preferred_beacon.elem_value --[[@as SignalFilter]])
-    g.preferred_beacon_count = tonumber(field_table.preferred_beacon_count.text) or 0
-    g.preferred_beacon_modules = blist_values(field_table.preferred_beacon_modules)
-    g.preferred_fuels = blist_values(field_table.preferred_fuels)
+    vars.filter_machines_by_surface = production_table.filter_machines_by_surface.state
+    g.use_machine_in_inventory = production_table.use_machine_in_inventory.state
+    g.manual_mode = general_table.manual_mode.state
+    g.preferred_machines = blist_values(production_table.preferred_machines)
+    g.preferred_modules = blist_values(production_table.preferred_modules)
+    g.lab_packs = blist_values(production_table.lab_packs)
+    g.preferred_beacon = tools.signal_to_id(production_table.preferred_beacon.elem_value --[[@as SignalFilter]])
+    g.preferred_beacon_count = tonumber(production_table.preferred_beacon_count.text) or 0
+    g.preferred_beacon_modules = blist_values(production_table.preferred_beacon_modules)
+    g.preferred_fuels = blist_values(production_table.preferred_fuels)
 
     local old_default_recipe_quality = g.default_recipe_quality
-    local default_quality = field_table.default_recipe_quality
+    local default_quality = production_table.default_recipe_quality
     if default_quality then
         local index = default_quality.selected_index
         if index then
@@ -496,7 +518,7 @@ local function save(player, frame)
     end
     local quality_change = old_default_recipe_quality ~= g.default_recipe_quality
 
-    local visible_layers_flow = field_table.visible_layers
+    local visible_layers_flow = general_table.visible_layers
     local visible_layers = {}
 
     for i = 1, #visible_layers_flow.children do
@@ -577,17 +599,17 @@ tools.on_named_event(np("copy"), defines.events.on_gui_click,
         local frame = player.gui.screen[settings_panel_name]
         if not frame then return end
 
-        local field_table = tools.get_child(frame, "field_table")
-        if not field_table then return end
+        local production_table = tools.get_child(frame, "production_table")
+        if not production_table then return end
 
         ---@type Graph
         local copy = {}
-        copy.preferred_machines = blist_values(field_table.preferred_machines)
-        copy.preferred_modules = blist_values(field_table.preferred_modules)
-        copy.preferred_beacon = field_table.preferred_beacon.elem_value --[[@as string]]
-        copy.preferred_beacon_count = tonumber(field_table.preferred_beacon_count.text) or 0
-        copy.preferred_beacon_modules = blist_values(field_table.preferred_beacon_modules)
-        copy.preferred_fuels = blist_values(field_table.preferred_fuels)
+        copy.preferred_machines = blist_values(production_table.preferred_machines)
+        copy.preferred_modules = blist_values(production_table.preferred_modules)
+        copy.preferred_beacon = production_table.preferred_beacon.elem_value --[[@as string]]
+        copy.preferred_beacon_count = tonumber(production_table.preferred_beacon_count.text) or 0
+        copy.preferred_beacon_modules = blist_values(production_table.preferred_beacon_modules)
+        copy.preferred_fuels = blist_values(production_table.preferred_fuels)
         local vars = tools.get_vars(player)
         vars.copy_g = copy
     end
@@ -600,8 +622,8 @@ tools.on_named_event(np("paste"), defines.events.on_gui_click,
         local frame = player.gui.screen[settings_panel_name]
         if not frame then return end
 
-        local field_table = tools.get_child(frame, "field_table")
-        if not field_table then return end
+        local production_table = tools.get_child(frame, "production_table")
+        if not production_table then return end
 
         ---@type Graph
         local vars = tools.get_vars(player)
@@ -611,20 +633,20 @@ tools.on_named_event(np("paste"), defines.events.on_gui_click,
         local g = gutils.get_graph(player)
         if not g then return end
 
-        field_table.preferred_machines.clear()
-        set_machine_buttons(copy, field_table.preferred_machines)
+        production_table.preferred_machines.clear()
+        set_machine_buttons(copy, production_table.preferred_machines)
 
-        field_table.preferred_modules.clear()
-        set_module_buttons(copy, field_table.preferred_modules, copy.preferred_modules)
+        production_table.preferred_modules.clear()
+        set_module_buttons(copy, production_table.preferred_modules, copy.preferred_modules)
 
-        field_table.preferred_beacon_modules.clear()
-        set_module_buttons(copy, field_table.preferred_beacon_modules, copy.preferred_beacon_modules)
+        production_table.preferred_beacon_modules.clear()
+        set_module_buttons(copy, production_table.preferred_beacon_modules, copy.preferred_beacon_modules)
 
-        field_table.preferred_fuels.clear()
-        set_fuel_buttons(copy, field_table.preferred_fuels)
+        production_table.preferred_fuels.clear()
+        set_fuel_buttons(copy, production_table.preferred_fuels)
 
-        field_table.preferred_beacon.elem_value = copy.preferred_beacon
-        field_table.preferred_beacon_count.text = copy.preferred_beacon_count and tostring(copy.preferred_beacon_count) or ""
+        production_table.preferred_beacon.elem_value = copy.preferred_beacon
+        production_table.preferred_beacon_count.text = copy.preferred_beacon_count and tostring(copy.preferred_beacon_count) or ""
     end
 )
 
@@ -648,8 +670,8 @@ tools.on_named_event(np("visible_layer"), defines.events.on_gui_click,
         if not e.element.valid then return end
 
         local frame = player.gui.screen[settings_panel_name]
-        local field_table = tools.get_child(frame, "field_table")
-        if not field_table then return end
+        local general_table = tools.get_child(frame, "general_table")
+        if not general_table then return end
 
         if not (e.button ~= defines.mouse_button_type.left or e.control or e.shift or e.alt) then
             local name = e.element.style.name
@@ -661,8 +683,19 @@ tools.on_named_event(np("visible_layer"), defines.events.on_gui_click,
             e.element.style = name
         elseif not (e.button ~= defines.mouse_button_type.right or e.control or e.shift or e.alt) then
             local signal = e.element.elem_value
-            field_table.current_layer.elem_value = signal
+            general_table.current_layer.elem_value = signal
         end
+    end
+)
+
+tools.on_event(defines.events.on_gui_selected_tab_changed,
+    ---@param e EventData.on_gui_selected_tab_changed
+    function(e)
+        if not e.element.valid or e.element.name ~= np("tabbed_pane") then return end
+
+        local player = game.players[e.player_index]
+        local vars = tools.get_vars(player)
+        vars.settings_tab_index = e.element.selected_tab_index
     end
 )
 

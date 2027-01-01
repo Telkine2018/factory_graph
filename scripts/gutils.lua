@@ -670,6 +670,46 @@ function gutils.create_saving_data(g)
             saved.colors[gproduct.name] = gproduct.color
         end
     end
+
+    ---@type SavingComputation
+    local computation = {
+        product_outputs = g.product_outputs,
+        product_inputs = g.product_inputs,
+        total_energy = g.total_energy,
+        energy_by_category = g.energy_by_category,
+        energy_usage_per_s = g.energy_usage_per_s,
+        bound_products = g.bound_products,
+        real_manual_mode = g.real_manual_mode,
+        production_failed = g.production_failed,
+        production_recipes_failed = g.production_recipes_failed,
+        machines = {}
+    }
+    if g.selection then
+        for _, grecipe in pairs(g.selection) do
+            local machine = grecipe.machine
+            if machine then
+                computation.machines[grecipe.name] = {
+                    recipe_name = grecipe.name,
+                    machine_name = machine.name,
+                    machine_quality = machine.machine_quality,
+                    recipe_quality = machine.recipe_quality,
+                    count = machine.count,
+                    config = machine.config,
+                    speed = machine.speed,
+                    productivity = machine.productivity,
+                    consumption = machine.consumption,
+                    pollution = machine.pollution,
+                    quality = machine.quality,
+                    theorical_craft_s = machine.theorical_craft_s,
+                    limited_craft_s = machine.limited_craft_s,
+                    produced_craft_s = machine.produced_craft_s,
+                    craft_per_s = grecipe.craft_per_s
+                }
+            end
+        end
+    end
+    saved.computation = computation
+
     return saved
 end
 

@@ -300,6 +300,33 @@ add {
 }
 
 add {
+  type = "sprite",
+  name = prefix .. "_save_white",
+  filename = png("save_white"),
+  width = 32,
+  height = 32,
+  flags = { "gui-icon" }
+}
+
+add {
+  type = "sprite",
+  name = prefix .. "_export_white",
+  filename = png("export_white"),
+  width = 32,
+  height = 32,
+  flags = { "gui-icon" }
+}
+
+add {
+  type = "sprite",
+  name = prefix .. "_import_white",
+  filename = png("import_white"),
+  width = 32,
+  height = 32,
+  flags = { "gui-icon" }
+}
+
+add {
   type = "custom-input",
   name = prefix .. "-up",
   key_sequence = "SHIFT + UP"

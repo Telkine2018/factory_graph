@@ -214,10 +214,40 @@ local tools = require("scripts.tools")
 ---@field json string 
 ---@field pinned boolean?
 
+---@class SavingMachine
+---@field recipe_name string
+---@field machine_name string
+---@field machine_quality string?
+---@field recipe_quality string?
+---@field count number?
+---@field config ProductionConfig?
+---@field speed number?
+---@field productivity number?
+---@field consumption number?
+---@field pollution number?
+---@field quality number?
+---@field theorical_craft_s number?
+---@field limited_craft_s number?
+---@field produced_craft_s number?
+---@field craft_per_s number?
+
+---@class SavingComputation
+---@field product_outputs {[string]:number}?
+---@field product_inputs {[string]:number}?
+---@field total_energy number?
+---@field energy_by_category {[string]:number}?
+---@field energy_usage_per_s {[string]:number}?
+---@field bound_products {[string]:boolean}?
+---@field real_manual_mode boolean?
+---@field production_failed LocalisedString?
+---@field production_recipes_failed {[string]:boolean}?
+---@field machines {[string]:SavingMachine}?
+
 ---@class SavingData
 ---@field config GraphConfig
 ---@field selection GRecipeConfig[]
 ---@field colors {[string]:Color}?
+---@field computation SavingComputation?
 
 ---@class RemoteRecipe : ProductionConfig
 ---@field name string

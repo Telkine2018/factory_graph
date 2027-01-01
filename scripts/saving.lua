@@ -13,11 +13,21 @@ local function np(name)
 end
 
 local panel_name = np("frame")
+local export_panel_name = np("export_frame")
+local import_panel_name = np("import_frame")
 
 tools.add_panel_name(panel_name)
+tools.add_panel_name(export_panel_name)
+tools.add_panel_name(import_panel_name)
 
 local saving = {}
 local button_size = 28
+
+---@param player LuaPlayer
+local function close_transfer_frames(player)
+    tools.close_panel(player, export_panel_name)
+    tools.close_panel(player, import_panel_name)
+end
 
 ---@param flow LuaGuiElement
 ---@param save Saving
@@ -78,7 +88,15 @@ function saving.create(player_index)
     bnew2.style.size                         = button_size
     local newlabel                           = newflow.add { type = "textfield", name = "label" }
     newlabel.style.horizontally_stretchable  = true
-    local bsave                              = newflow.add { type = "button", caption = { np("save") }, name = np("save"), tooltip = { np("save-tooltip") } }
+    local bsave                              = newflow.add { type = "sprite-button", sprite = prefix .. "_save_white", hovered_sprite = "utility/confirm_slot", name = np("save"), tooltip = { np("save-tooltip") } }
+    bsave.style.size                         = button_size
+    bsave.style.padding                      = 4
+    local bexport                            = newflow.add { type = "sprite-button", sprite = prefix .. "_export_white", hovered_sprite = "utility/export", name = np("export"), tooltip = { np("export-tooltip") } }
+    bexport.style.size                       = button_size
+    bexport.style.padding                    = 4
+    local bimport                            = newflow.add { type = "sprite-button", sprite = prefix .. "_import_white", hovered_sprite = "utility/import", name = np("import"), tooltip = { np("import-tooltip") } }
+    bimport.style.size                       = button_size
+    bimport.style.padding                    = 4
 
     local scroll                             = inner_frame.add { type = "scroll-pane",
         horizontal_scroll_policy = "never", vertical_scroll_policy = "auto-and-reserve-space" }
@@ -408,6 +426,252 @@ tools.on_named_event(np("save"), defines.events.on_gui_click,
 tools.on_named_event(np("close"), defines.events.on_gui_click,
     function(e)
         saving.close(game.players[e.player_index])
+    end)
+
+tools.on_named_event(np("export"), defines.events.on_gui_click,
+    ---@param e EventData.on_gui_click
+    function(e)
+        local player = game.players[e.player_index]
+        local g = gutils.get_graph(player)
+        if not g then return end
+
+        local data = gutils.create_saving_data(g)
+        local json = helpers.table_to_json(data)
+        local encoded = helpers.encode_string(json) --[[@as string]]
+
+        close_transfer_frames(player)
+
+        ---@type Params.create_standard_panel
+        local params = {
+            panel_name           = export_panel_name,
+            title                = { np("export_title") },
+            is_draggable         = true,
+            close_button_name    = np("export_close"),
+            close_button_tooltip = { np("close_button_tooltip") },
+            create_inner_frame   = true
+        }
+        local frame, inner_frame = tools.create_standard_panel(player, params)
+
+        local textbox = inner_frame.add {
+            type = "text-box",
+            name = "export_text",
+            text = encoded
+        }
+        textbox.read_only = true
+        textbox.word_wrap = true
+        textbox.style.width = 500
+        textbox.style.height = 300
+        textbox.select_all()
+        textbox.focus()
+
+        local btn_flow = inner_frame.add { type = "flow", direction = "horizontal" }
+        btn_flow.style.top_margin = 6
+        btn_flow.style.horizontally_stretchable = true
+        local spacer = btn_flow.add { type = "empty-widget" }
+        spacer.style.horizontally_stretchable = true
+        btn_flow.add { type = "button", caption = { np("close") }, name = np("export_close") }
+
+        frame.force_auto_center()
+    end)
+
+tools.on_named_event(np("export_close"), defines.events.on_gui_click,
+    ---@param e EventData.on_gui_click
+    function(e)
+        tools.close_panel(game.players[e.player_index], export_panel_name)
+    end)
+
+tools.on_named_event(np("import"), defines.events.on_gui_click,
+    ---@param e EventData.on_gui_click
+    function(e)
+        local player = game.players[e.player_index]
+        local g = gutils.get_graph(player)
+        if not g then return end
+
+        close_transfer_frames(player)
+
+        ---@type Params.create_standard_panel
+        local params = {
+            panel_name           = import_panel_name,
+            title                = { np("import_title") },
+            is_draggable         = true,
+            close_button_name    = np("import_close"),
+            close_button_tooltip = { np("close_button_tooltip") },
+            create_inner_frame   = true
+        }
+        local frame, inner_frame = tools.create_standard_panel(player, params)
+
+        local textbox = inner_frame.add {
+            type = "text-box",
+            name = "import_text"
+        }
+        textbox.word_wrap = true
+        textbox.style.width = 500
+        textbox.style.height = 300
+        textbox.focus()
+
+        local btn_flow = inner_frame.add { type = "flow", direction = "horizontal" }
+        btn_flow.style.top_margin = 6
+        btn_flow.style.horizontally_stretchable = true
+        local spacer = btn_flow.add { type = "empty-widget" }
+        spacer.style.horizontally_stretchable = true
+        btn_flow.add { type = "button", caption = { np("close") }, name = np("import_close") }
+        btn_flow.add { type = "button", caption = { np("import_confirm") }, name = np("import_confirm"), style = "confirm_button" }
+
+        frame.force_auto_center()
+    end)
+
+tools.on_named_event(np("import_close"), defines.events.on_gui_click,
+    ---@param e EventData.on_gui_click
+    function(e)
+        tools.close_panel(game.players[e.player_index], import_panel_name)
+    end)
+
+---@param player LuaPlayer
+---@param data SavingData
+---@return string? icon1
+---@return string? icon2
+---@return string label
+local function derive_import_header(player, data)
+    local first, second
+    if data.config and data.config.iovalues then
+        for name, value in pairs(data.config.iovalues) do
+            if type(value) == "number" then
+                if not first then
+                    first = name
+                else
+                    second = name
+                    break
+                end
+            end
+        end
+    end
+    if not first and data.selection then
+        for _, rec in pairs(data.selection) do
+            local proto = gutils.get_recipe_prototype(rec.name)
+                or gutils.get_recipe_prototype(gutils.get_recipe_base_name(rec.name))
+            if proto and proto.products and #proto.products > 0 then
+                local p1 = proto.products[1]
+                first = p1.type .. "/" .. p1.name
+                if #proto.products > 1 then
+                    local p2 = proto.products[2]
+                    second = p2.type .. "/" .. p2.name
+                end
+                break
+            end
+        end
+    end
+
+    if not second then second = first end
+
+    local icon1, icon2, label
+    if first then
+        local sfirst = tools.id_to_signal(first)
+        if sfirst then
+            icon1 = tools.signal_to_sprite(sfirst)
+        end
+        label = gutils.get_product_name(player, first) or first
+    end
+    if second then
+        local ssecond = tools.id_to_signal(second)
+        if ssecond then
+            icon2 = tools.signal_to_sprite(ssecond)
+        end
+    end
+
+    if not icon1 then
+        icon1 = "virtual-signal/signal-I"
+        icon2 = "virtual-signal/signal-I"
+    end
+    if not icon2 then icon2 = icon1 end
+    if not label or label == "" then label = "Imported" end
+
+    return icon1, icon2, label
+end
+
+tools.on_named_event(np("import_confirm"), defines.events.on_gui_click,
+    ---@param e EventData.on_gui_click
+    function(e)
+        local player = game.players[e.player_index]
+        local vars = tools.get_vars(player)
+        local g = gutils.get_graph(player)
+        if not g then return end
+
+        local import_frame = player.gui.screen[import_panel_name]
+        if not (import_frame and import_frame.valid) then return end
+
+        local textbox = tools.get_child(import_frame, "import_text")
+        if not textbox then return end
+
+        local text = tools.trim(textbox.text)
+        if text == "" then
+            player.print { np("import_invalid") }
+            return
+        end
+
+        local json = helpers.decode_string(text)
+        if not json then
+            player.print { np("import_invalid") }
+            return
+        end
+
+        local data = helpers.json_to_table(json) --[[@as SavingData]]
+        if type(data) ~= "table" or type(data.config) ~= "table" or type(data.selection) ~= "table" then
+            player.print { np("import_invalid") }
+            return
+        end
+
+        local icon1, icon2, base_label = derive_import_header(player, data)
+
+        ---@type Saving[]
+        local saves = vars.saves
+        if not saves then
+            saves = {}
+            vars.saves = saves
+        end
+
+        local label = base_label
+        local suffix = 2
+        while true do
+            local exists = false
+            for _, existing in pairs(saves) do
+                if existing.icon1 == icon1 and existing.icon2 == icon2 and existing.label == label then
+                    exists = true
+                    break
+                end
+            end
+            if not exists then break end
+            label = base_label .. " (" .. suffix .. ")"
+            suffix = suffix + 1
+        end
+
+        ---@type Saving
+        local save = {
+            icon1 = icon1,
+            icon2 = icon2,
+            label = label,
+            json = text,
+            pinned = true
+        }
+        table.insert(saves, save)
+        saving.sort(player)
+        vars.saving_current = save
+
+        graph.load_saving(g, data)
+        gutils.reset_scanned_recipes(player, true)
+
+        local frame = player.gui.screen[panel_name]
+        if frame and frame.valid then
+            local new_flow = tools.get_child(frame, "new_flow")
+            if new_flow then
+                load_current_header(new_flow, save)
+            end
+            local container = tools.get_child(frame, "save_list")
+            if container then
+                saving.update(player, container)
+            end
+        end
+
+        close_transfer_frames(player)
     end)
 
 tools.on_named_event(np("delete"), defines.events.on_gui_click,

@@ -1913,4 +1913,11 @@ tools.on_named_event(np("temperature_out"), defines.events.on_gui_selection_stat
     end)
 
 
+tools.on_configuration_changed(
+    function()
+        for _, player in pairs(game.players) do
+            tools.close_panel(player, recipe_selection_frame_name)
+        end
+    end)
+
 return recipe_selection
