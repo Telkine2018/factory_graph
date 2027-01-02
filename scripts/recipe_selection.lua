@@ -355,6 +355,23 @@ local function safe_get_created_mod(prototype_type, name)
     end
     local ok, history = pcall(prototypes.get_history, prototype_type, name)
     local created = (ok and history and history.created) or false
+    if not created and (prototype_type == "item" or prototype_type == "fluid") then
+        local recipe = prototypes.recipe[name]
+        if recipe then
+            ok, history = pcall(prototypes.get_history, "recipe", name)
+            created = (ok and history and history.created) or false
+        else
+            local filter_name = prototype_type == "item" and "has-product-item" or "has-product-fluid"
+            local list = prototypes.get_recipe_filtered { { filter = filter_name, elem_filters = { { filter = "name", name = name } } } }
+            for recipe_name in pairs(list) do
+                local mod_name = safe_get_created_mod("recipe", recipe_name)
+                if mod_name then
+                    created = mod_name
+                    break
+                end
+            end
+        end
+    end
     history_created_cache[key] = created
     return created ~= false and created or nil
 end

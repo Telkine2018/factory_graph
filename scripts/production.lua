@@ -722,30 +722,28 @@ local function solve_exact_matrix(sorted_list, all_recipes, deferred)
 
         local change = true
         local iter = 1
-        while change and iter < 4 do
+        while change and iter < 32 do
             change = false
             iter = iter + 1
             for i = count, 1, -1 do
                 local eq = equation_list[i]
                 local c = constant_list[i]
 
-                local min_free_value, min_eqvalue, min_var_name
+                local best_var_name, best_eqvalue
                 for eqname, eqvalue in pairs(eq) do
                     local free_value = free_values[eqname]
                     if free_value then
                         c = c - free_value * eqvalue
-                        if not min_free_value or min_free_value < free_value then
-                            min_free_value = free_value
-                            min_var_name = eqname
-                            min_eqvalue = eqvalue
+                        if eqvalue < -math_precision and (not best_eqvalue or eqvalue < best_eqvalue) then
+                            best_var_name = eqname
+                            best_eqvalue = eqvalue
                         end
                     end
                 end
-                if min_free_value then
-                    local delta = c / min_eqvalue
-                    if delta > 0.001 then
-                        local newvalue = min_free_value + delta
-                        free_values[min_var_name] = newvalue
+                if c < -math_precision and best_var_name then
+                    local delta = c / best_eqvalue
+                    if delta > math_precision then
+                        free_values[best_var_name] = free_values[best_var_name] + delta
                         change = true
                     end
                 end
@@ -784,24 +782,14 @@ local function solve_exact_matrix(sorted_list, all_recipes, deferred)
         end
 
         --- compute end value
-        local main_value = 0
-        if minv then
-            if maxv then
-                main_value = math.min(maxv, minv)
-                if minv > maxv then
-                    failed = commons.production_failures.too_many_constraints
-                    failed_recipes[main_var] = true
-                end
-            else
-                main_value = minv
-            end
-        elseif maxv then
-            main_value = maxv
-        end
-        if not main_value or main_value < 0 then
+        local main_value = math.max(0, minv or 0)
+        if maxv and main_value > maxv + math_precision then
             failed = commons.production_failures.too_many_constraints
             failed_recipes[main_var] = true
         else
+            if maxv and main_value > maxv then
+                main_value = math.max(0, maxv)
+            end
             machine_counts[main_var] = main_value
         end
     end
@@ -1041,19 +1029,10 @@ function production.compute_matrix(g)
         ---@param s2 SortedEquation
         ---@return boolean
         function(s1, s2)
-            local result
-            if s1.is_output then
-                if s2.is_output then
-                    result = s1.product_name < s2.product_name
-                else
-                    result = false
-                end
-            elseif s2.is_output then
-                result = true
-            else
-                result = s1.product_name < s2.product_name
+            if s1.is_output ~= s2.is_output then
+                return s1.is_output
             end
-            return not result
+            return s1.product_name > s2.product_name
         end
     )
     local ok, machine_counts, exact_failed, failed_recipes = solve_exact_matrix(sorted_list, all_recipes, deferred)
@@ -1108,7 +1087,7 @@ function production.compute_matrix(g)
 
                         if ex_ok then
                             if not best_ok_active or active > best_ok_active or
-                                (active == best_ok_active and total > best_ok_total + math_precision) then
+                                (active == best_ok_active and total < best_ok_total - math_precision) then
                                 best_ok_name = s.product_name
                                 best_ok_counts = ex_counts
                                 best_ok_active = active
